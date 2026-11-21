@@ -276,7 +276,10 @@ class FaqBot(commands.Bot):
                 "C",
                 "app.py:validate_routes",
                 "guild count != 1",
-                {"guild_count": len(self.guilds), "guild_names": [g.name for g in self.guilds]},
+                {
+                    "guild_count": len(self.guilds),
+                    "guild_names": [getattr(g, "name", "?") for g in self.guilds],
+                },
             )
             # #endregion
             return False

@@ -32,7 +32,7 @@ from urllib.parse import urlsplit
 import yaml
 
 from .knowledge import FaqDocument, parse_text
-from .redact import contains_secret
+from .redact import contains_secret, sanitize_for_storage
 from .search import DIRECTIVE_RE, ENTRY_RE, HEADING_RE, split_entries
 from .storage import atomic_write
 
@@ -544,6 +544,7 @@ class KnowledgeStore:
             raise StoreError("The file name must be lowercase letters, digits and dashes (.md).")
         if status not in ("draft", "current"):
             raise StoreError("A new document starts as a draft or is imported as current.")
+        text = sanitize_for_storage(text, where=f"create_draft:{name}")
         if len(text.encode("utf-8")) > MAX_TEXT_BYTES:
             raise StoreError("The document is larger than 1 MB.")
         with self._lock, self._tx():
@@ -582,6 +583,7 @@ class KnowledgeStore:
         """Save new text. A draft is saved as is (work in progress); a published document is
         validated first, so the bot can never be handed broken text."""
         self._writable()
+        text = sanitize_for_storage(text, where=f"save_text:{name}")
         with self._lock, self._tx():
             doc = self._need(name)
             if len(text.encode("utf-8")) > MAX_TEXT_BYTES:

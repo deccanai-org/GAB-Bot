@@ -18,7 +18,13 @@ from .policy import (
     is_live_task_help,
     is_payment_matter,
 )
-from .redact import clean_untrusted, redact_secrets, scrub_mentions
+from .redact import (
+    clean_untrusted,
+    contains_secret,
+    log_secret_detections,
+    redact_secrets,
+    scrub_mentions,
+)
 from .routing import SupportSettings, contact_names, hint_for, resolve_route
 from .search import NOT_FOUND, PAYMENT_REPLY
 
@@ -230,6 +236,7 @@ class GuardedEngine:
         return self.check_output(answer, q)
 
     def check_output(self, answer: Answer, question: str) -> Answer:
+        log_secret_detections(answer.text or "", where=f"faq_reply:{answer.via or 'unknown'}")
         text = remove_contact_claims(
             scrub_mentions(redact_secrets(answer.text)), contact_names(self.support)
         )
@@ -238,6 +245,15 @@ class GuardedEngine:
                 "[FAQ] reply cleaned (secrets, mentions or contact names removed; via=%s)",
                 answer.via,
             )
+        # Defense in depth: if anything still looks like a live credential, do not post it.
+        if contains_secret(text):
+            log.warning(
+                "[FAQ] reply blocked after redaction still looked secret-bearing (via=%s)",
+                answer.via,
+            )
+            text, answer.outcome = NOT_FOUND, "needs_human"
+            answer.escalation_reason = answer.escalation_reason or "reply blocked: secret content"
+            answer.sources = []
         if not text:
             text, answer.outcome = NOT_FOUND, "needs_human"
             answer.escalation_reason = answer.escalation_reason or "reply removed by the guard"

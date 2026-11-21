@@ -53,9 +53,16 @@ from .knowledge_store import (
     slugify,
     validate_document,
 )
+from .redact import sanitize_for_storage
 from .tutorials import load_tutorials
 
 log = logging.getLogger(__name__)
+
+
+def _doc_file(name: str, text: str) -> discord.File:
+    """Attach a document only after secrets are scrubbed (defense in depth beyond store writes)."""
+    safe = sanitize_for_storage(text or "", where=f"discord_attach:{name}")
+    return discord.File(io.BytesIO(safe.encode("utf-8")), filename=name)
 
 PUBLISH, PUBLISH_QWEN = "gab_kb:publish", "gab_kb:publish_qwen"
 DISCARD, DELETE = "gab_kb:discard", "gab_kb:delete"
@@ -1042,7 +1049,7 @@ class KnowledgeUpdates:
         await self.say(
             message,
             embed=document_embed(info),
-            file=discord.File(io.BytesIO(info.text.encode("utf-8")), filename=info.name),
+            file=_doc_file(info.name, info.text),
             view=UpdateView(self),
         )
 
@@ -1108,7 +1115,7 @@ class KnowledgeUpdates:
                 await self.say(
                     message,
                     embed=document_embed(info),
-                    file=discord.File(io.BytesIO(info.text.encode("utf-8")), filename=name),
+                    file=_doc_file(name, info.text),
                 )
             elif word == "archive":
                 info = await self.run(self.ops.archive, name, actor)
@@ -1280,7 +1287,7 @@ class KnowledgeUpdates:
             return
         await interaction.followup.send(
             embed=document_embed(info),
-            file=discord.File(io.BytesIO(info.text.encode("utf-8")), filename=info.name),
+            file=_doc_file(info.name, info.text),
             view=UpdateView(self),
         )
 
@@ -1342,7 +1349,7 @@ class KnowledgeUpdates:
                 await interaction.response.send_message(str(error), ephemeral=True)
                 return
             await interaction.response.send_message(
-                file=discord.File(io.BytesIO(info.text.encode("utf-8")), filename=name),
+                file=_doc_file(name, info.text),
                 ephemeral=True,
             )
             return

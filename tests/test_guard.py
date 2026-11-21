@@ -173,7 +173,7 @@ def test_secrets_and_personal_data_never_reach_the_engine():
     )
     sent = inner.calls[0][0]
     assert "sk-ant" not in sent and "sam@example.com" not in sent and "98765" not in sent
-    assert "[redacted]" in sent and "[email]" in sent and "[number]" in sent
+    assert "[REDACTED_SECRET]" in sent and "[email]" in sent and "[number]" in sent
 
 
 def test_user_text_cannot_fake_the_prompt_structure():

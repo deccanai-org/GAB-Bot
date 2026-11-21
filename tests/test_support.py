@@ -298,7 +298,7 @@ def test_plaintext_attachments_are_scrubbed_before_staff_upload(tmp_path):
     )
     file = channels["staff"].sent[0][1]["files"][0]
     assert b"SYNTHETIC_SECRET" not in file.fp.getvalue()
-    assert b"[redacted]" in file.fp.getvalue()
+    assert b"[REDACTED_SECRET]" in file.fp.getvalue()
     file.close()
 
 

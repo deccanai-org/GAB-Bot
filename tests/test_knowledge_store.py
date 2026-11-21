@@ -333,9 +333,11 @@ def test_a_database_that_is_missing_at_start_is_not_a_startup_error_and_recovers
 def test_a_document_that_fails_validation_is_skipped_and_the_others_still_load(tmp_path, store):
     publish(store, "a.md", doc(ids=("A1",)))
     publish(store, "b.md", doc(ids=("B1",)))
+    # Answers read the latest versions.* body; corrupt both so sync cannot fall back to a good copy.
     store._db.execute(
         "UPDATE documents SET text='broken' WHERE name='b.md'"
     )  # as if edited outside the UI
+    store._db.execute("UPDATE versions SET text='broken' WHERE name='b.md'")
     store._db.execute("UPDATE meta SET value=99 WHERE key='revision'")
     kb = live_knowledge(tmp_path, store)
     assert entry_ids(kb) == ["A1"]

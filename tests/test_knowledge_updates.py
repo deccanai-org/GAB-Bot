@@ -142,7 +142,9 @@ def test_titles_lose_mentions_and_control_characters():
 
 
 def test_settings_parse_and_default_to_off():
-    assert load_settings().knowledge_updates.enabled is False
+    # Empty / missing section stays off; repo config.yaml on this branch may enable updates.
+    assert _knowledge_updates(None).enabled is False
+    assert _knowledge_updates({}).enabled is False
     parsed = _knowledge_updates(
         {"enabled": True, "channel": "#staff-gigi", "allowed_roles": ["PM", 99]}
     )
