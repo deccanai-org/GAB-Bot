@@ -40,13 +40,13 @@ VALUE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     (
         "private_key",
-        re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)"),
+        re.compile(
+            r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)"
+        ),
     ),
     (
         "jwt",
-        re.compile(
-            r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"
-        ),
+        re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
     ),
     (
         "bearer_token",
@@ -167,6 +167,10 @@ def _looks_like_secret_value(value: str) -> bool:
     if len(raw) < 10 and raw.isalpha() and raw.islower():
         return False
     if any(ch.isdigit() for ch in raw) or any(ch in "_-+/=." for ch in raw):
+        return True
+    # A one-word value with capitals ("password: Welcome", "password: SUNSHINE") is a password,
+    # not prose: prose after "password:" is lower case ("password: required").
+    if raw.isalpha() and not raw.islower():
         return True
     return len(raw) >= 12 and _shannon_entropy(raw) >= 3.0
 
