@@ -64,6 +64,7 @@ def _doc_file(name: str, text: str) -> discord.File:
     safe = sanitize_for_storage(text or "", where=f"discord_attach:{name}")
     return discord.File(io.BytesIO(safe.encode("utf-8")), filename=name)
 
+
 PUBLISH, PUBLISH_QWEN = "gab_kb:publish", "gab_kb:publish_qwen"
 DISCARD, DELETE = "gab_kb:discard", "gab_kb:delete"
 PANEL_UPLOAD, PANEL_LIST = "gab_kb:panel_upload", "gab_kb:panel_list"

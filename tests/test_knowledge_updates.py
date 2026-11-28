@@ -10,7 +10,7 @@ import discord
 import pytest
 
 from gab_faq import knowledge_updates as ku
-from gab_faq.config import KnowledgeUpdatesSettings, _knowledge_updates, load_settings
+from gab_faq.config import KnowledgeUpdatesSettings, _knowledge_updates
 from gab_faq.discord_answers import FaqAnswerer
 from gab_faq.knowledge_store import SqliteKnowledgeStore, StoreError
 from gab_faq.knowledge_updates import (

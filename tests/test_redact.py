@@ -12,7 +12,6 @@ from gab_faq.redact import (
     scan_secrets,
 )
 
-
 # Synthetic values — not real credentials.
 FAKE_OPENAI = "sk-" + ("a" * 24)
 FAKE_ANTHROPIC = "sk-ant-" + ("b" * 20)

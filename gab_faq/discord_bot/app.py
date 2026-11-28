@@ -297,7 +297,9 @@ class FaqBot(commands.Bot):
         if missing:
             log.error("Configured answer channels match nothing in the guild: %s", missing)
             # #region agent log
-            _agent_dbg("A", "app.py:validate_routes", "answer channels missing", {"missing": missing})
+            _agent_dbg(
+                "A", "app.py:validate_routes", "answer channels missing", {"missing": missing}
+            )
             # #endregion
             return False
         staff = find_text_channel(guild, platform.unanswered_channel)

@@ -21,7 +21,9 @@ from gab_faq.knowledge_store import open_store, redact_location  # noqa: E402
 
 
 def main() -> int:
-    url = (os.environ.get("GAB_KNOWLEDGE_ADMIN_DB") or os.environ.get("GAB_KNOWLEDGE_DB") or "").strip()
+    url = (
+        os.environ.get("GAB_KNOWLEDGE_ADMIN_DB") or os.environ.get("GAB_KNOWLEDGE_DB") or ""
+    ).strip()
     if not url:
         print(
             "Set GAB_KNOWLEDGE_ADMIN_DB (writer) or GAB_KNOWLEDGE_DB to a postgresql:// URL.",
