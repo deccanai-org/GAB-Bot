@@ -20,6 +20,8 @@ from pathlib import Path
 
 import yaml
 
+from ..redact import sanitize_for_storage
+
 MAX_PAGES = 400
 
 
@@ -226,12 +228,15 @@ def draft_markdown(
         allow_unicode=True,
     )
     prefix = choose_prefix(title, taken_prefixes)
-    body = structure(clean_lines(pages), title, prefix)
-    return (
+    # Redact credential values found in PDF text/tables before the draft is stored or shown.
+    safe_pages = [sanitize_for_storage(page, where="pdf_page") for page in pages]
+    body = structure(clean_lines(safe_pages), title, prefix)
+    return sanitize_for_storage(
         f"---\n{header}---\n"
         "<!-- DRAFT drafted from the PDF text. Check every entry: the question line, the answer, "
         "the audience, and delete anything the bot should not say. -->\n\n"
-        f"{body}"
+        f"{body}",
+        where="pdf_draft",
     )
 
 
