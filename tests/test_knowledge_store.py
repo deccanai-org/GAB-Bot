@@ -373,7 +373,7 @@ def test_the_policy_file_for_the_bot_comes_from_the_database_flags(tmp_path, sto
 def test_importing_the_built_in_documents_serves_exactly_what_the_image_serves(tmp_path, store):
     built_in = ROOT / "knowledge" / "current"
     imported = store.import_directory(built_in)
-    assert len(imported) >= 8
+    assert sorted(imported) == sorted(p.name for p in built_in.glob("*.md"))
     kb = live_knowledge(tmp_path, store)
     reference = KnowledgeBase(built_in)
 
