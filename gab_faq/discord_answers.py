@@ -474,6 +474,7 @@ class FaqAnswerer:
                 if workos:
                     workos.report(
                         ticket=(message.channel.id, message.id),
+                        on_linked=partial(self.followup.link_card, target, posted.id),
                         guild_id=message.guild.id,
                         channel=message.channel,
                         message_id=message.id,
