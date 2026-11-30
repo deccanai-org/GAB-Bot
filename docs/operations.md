@@ -171,9 +171,19 @@ missing the integration stays off and a warning is logged at start-up (never the
 | `poll_seconds` | `15` | Outbox poll interval (5 to 3600). |
 | `channel_refresh_minutes` | `10` | `GET /discord/channels` refresh (1 to 1440). |
 | `report_doubts` | `true` | `POST /discord/doubts` after each staff card, `/throttle-request` and `/task-issue`. |
-| `use_on_duty` | `true` | Name the people from `GET /discord/on-duty` on the card; Work OS pings them, Gigi does not DM them. |
+| `use_on_duty` | `true` | Name the people from `GET /discord/on-duty` on the card; Work OS pings them, this bot does not DM them. |
 | `outbox` | `true` | Perform the queued actions (`thread_message`, `dm`, `card_update`, `control_panel_post`) and ack them. |
 | `disable_local_reminder_when_live` | `true` | Skip the 60-minute reminder while the outbox poll is succeeding; reply detection continues. |
+
+Multi-bot: Work OS serves several bots and scopes channels and the outbox to the calling bot's
+service-account key. A key with no bot record gets 403 `not_registered` (one warning is logged, then
+the bot behaves as if the integration were off until an admin registers it); intake into a channel
+another bot serves gets 409 `wrong_bot` (logged, the staff card is unaffected).
+
+Slash commands (only while the integration is on): `/clockin`, `/resume`, `/clockout` call
+`POST /discord/clock-links` and reply privately with a link button that works once for 5 minutes;
+`/break` calls `POST /discord/clock/pause`. Each person can use a command once every 10 seconds.
+Work OS 403 reasons are explained to the user: `not_linked`, `not_eligible`, `not_registered`.
 
 Fail-safe behaviour: reporting, button events and the outbox run in the background and never delay an
 answer; on-duty is tried once with a 2 second limit and skipped for 30 seconds after a failure; every

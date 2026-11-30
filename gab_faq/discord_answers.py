@@ -549,4 +549,8 @@ def _setup(bot: discord.Client, config_path=None) -> FaqAnswerer | None:
         from .support import SupportDesk  # imported here: support.py uses this module's helpers
 
         SupportDesk(bot, settings, question_log, workos=answerer.workos).register(bot.tree)
+    if answerer.workos and getattr(bot, "tree", None) is not None:
+        from .clock import ClockDesk  # only exists while the Work OS integration is on
+
+        ClockDesk(bot, answerer.workos).register(bot.tree)
     return answerer
