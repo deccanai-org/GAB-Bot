@@ -185,6 +185,15 @@ With Work OS on, `/clockin`, `/resume` and `/clockout` reply privately with a on
 that opens the Work OS clock page, and `/break` pauses the person's clock. They need the
 person's Discord to be linked in Work OS and are absent when the integration is off.
 
+Enabled projects' mapped doubt channels also accept questions outside the configured GAB answer
+channels. Without the project's admin approval for bot answers, messages go straight to a staff
+card and Work OS routing; no FAQ/model lookup or GAB contact fallback runs. Forum/thread starters
+create doubts; subsequent replies stay with that doubt. Bot-authored messages are ignored.
+Approval comes from `faq_enabled` in the channel map (missing means false), refreshed on the
+configured channel-map interval. Approval does not load or isolate documents: before approving,
+an admin must configure this bot with knowledge approved for the project. Unmapped channels keep
+their existing local configuration. No new server configuration is implied.
+
 ## Data and deployment
 
 | File | Purpose |

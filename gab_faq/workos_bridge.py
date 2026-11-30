@@ -247,6 +247,14 @@ class WorkOSBridge:
                 return int(channel_id)
         return None
 
+    def doubt_channel(self, channel) -> dict | None:
+        """Cached enabled-project mapping for a doubt channel, including a thread's parent.
+
+        Missing answer approval is false. Control-panel mappings never opt a channel into intake.
+        """
+        row = self._channels.get(self.registered_channel_id(channel))
+        return row if row and row.get("kind") == "doubts" else None
+
     # --- doubts (POST /discord/doubts) ---
 
     def report(
