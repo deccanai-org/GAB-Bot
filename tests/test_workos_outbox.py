@@ -413,3 +413,13 @@ def test_reply_detection_keeps_working_while_the_outbox_is_live(tmp_path):
     poll(followup.workos)
     run(followup.check_once())
     assert f.status_of(unanswered.messages[0]) == "answered" and unanswered.sent == []
+
+
+def test_not_registered_is_a_single_warning_and_never_a_crash(tmp_path, caplog):
+    api = Api(WorkOSError("HTTP 403 (not_registered)", 403, "not_registered"))
+    bridge = bridge_for(tmp_path, api)
+    poll(bridge)
+    poll(bridge)
+    run(bridge.tick())
+    assert bridge.live is False and api.acks == []
+    assert caplog.text.count("not registered in Work OS") == 1

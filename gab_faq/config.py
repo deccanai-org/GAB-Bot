@@ -302,7 +302,7 @@ def _knowledge_updates(section: dict | None) -> KnowledgeUpdatesSettings:
 @dataclass(frozen=True)
 class WorkOSSettings:
     """gab_faq.workos in config.yaml: the Work OS "Discord doubts" integration (gab_faq/workos.py,
-    gab_faq/workos_bridge.py). Off by default; Gigi then behaves exactly as without it."""
+    gab_faq/workos_bridge.py). Off by default; the bot then behaves exactly as without it."""
 
     enabled: bool = False
     poll_seconds: int = 15  # how often the outbox is polled

@@ -1,8 +1,9 @@
-"""Gigi's side of the Work OS "Discord doubts" integration (client: workos.py; contract: PLMS
-docs/discord-gigi-integration.md).
+"""This bot's side of the Work OS "Discord doubts" integration (client: workos.py; contract: the
+Discord bot integration doc in the Work OS repo's docs/). Work OS serves several bots; each only sees
+its own channels and outbox.
 
 Everything here is optional and fail-safe: with gab_faq.workos.enabled false there is no bridge at
-all, and with it on every Work OS failure is logged (never the key) and Gigi falls back to what it
+all, and with it on every Work OS failure is logged (never the key) and this bot falls back to what it
 did before (config contacts, its own reminder). Calls that report things (doubts, button events) run
 as background tasks so an answer is never delayed; the one call on the card path, on-duty, is tried
 once with a short limit and skipped for a while after a failure.
@@ -164,6 +165,23 @@ class WorkOSBridge:
         self._loop: tasks.Loop | None = None
         self._last_ok = float("-inf")  # when the outbox was last polled successfully
         self._done: OrderedDict = OrderedDict()  # outbox ids already performed (ack may be retried)
+        self._unregistered_logged = False
+
+    def _failed(self, what: str, error: WorkOSError) -> None:
+        """Count and log a failed call. 403 not_registered (this bot has no Work OS bot record) repeats
+        on every poll, so it is only a warning the first time."""
+        self.metrics.add("gab_workos_requests_failed_total")
+        if error.reason == "not_registered":
+            if self._unregistered_logged:
+                return
+            self._unregistered_logged = True
+            log.warning(
+                "[WorkOS] %s: this bot is not registered in Work OS (not_registered); ask an admin "
+                "to add it. Falling back to the local behaviour until then.",
+                what,
+            )
+        else:
+            log.warning("[WorkOS] %s: %s", what, error)
 
     # --- background work ---
 
@@ -197,8 +215,7 @@ class WorkOSBridge:
         try:
             rows = await self.client.channels()
         except WorkOSError as e:
-            self.metrics.add("gab_workos_requests_failed_total")
-            log.warning("[WorkOS] Channel map not refreshed: %s", e)
+            self._failed("Channel map not refreshed", e)
             return
         self._channels = {
             str(row["channel_id"]): row
@@ -253,9 +270,19 @@ class WorkOSBridge:
     async def _report(self, payload, ticket, on_linked) -> None:
         try:
             doubt_id = str((await self.client.create_doubt(payload))["id"])
-        except (WorkOSError, KeyError, TypeError) as e:
+        except WorkOSError as e:
+            if e.reason == "wrong_bot":  # another bot serves this channel: it reports the doubt
+                log.warning(
+                    "[WorkOS] Channel %s is served by another bot; message %s not reported",
+                    payload["channel_id"],
+                    payload["message_id"],
+                )
+                return
+            self._failed(f"Doubt for message {payload['message_id']} not reported", e)
+            return
+        except (KeyError, TypeError):
             self.metrics.add("gab_workos_requests_failed_total")
-            log.warning("[WorkOS] Doubt for message %s not reported: %s", payload["message_id"], e)
+            log.warning("[WorkOS] Unreadable answer to the doubt report; not linked")
             return
         self.metrics.add("gab_workos_doubts_reported_total")
         if ticket:
@@ -279,8 +306,7 @@ class WorkOSBridge:
                 if isinstance(p, dict) and str(p.get("name") or "").strip()
             ]
         except WorkOSError as e:
-            self.metrics.add("gab_workos_requests_failed_total")
-            log.warning("[WorkOS] On-duty lookup failed, using the configured contact: %s", e)
+            self._failed("On-duty lookup failed, using the configured contact", e)
             return None
         except (AttributeError, TypeError):
             log.warning("[WorkOS] Unreadable on-duty answer, using the configured contact")
@@ -308,7 +334,7 @@ class WorkOSBridge:
     @property
     def live(self) -> bool:
         """True while the outbox is being polled successfully: Work OS then owns the reminders.
-        A few missed polls end it, so Gigi's own reminder takes over if Work OS goes away."""
+        A few missed polls end it, so this bot's own reminder takes over if Work OS goes away."""
         recent = self.clock() - self._last_ok <= max(60.0, 5 * self.settings.poll_seconds)
         return self.settings.outbox and recent
 
@@ -317,9 +343,12 @@ class WorkOSBridge:
         try:
             data = await self.client.outbox(cursor, OUTBOX_LIMIT)
             items = [i for i in data.get("items") or [] if isinstance(i, dict) and "id" in i]
-        except (WorkOSError, AttributeError, TypeError) as e:
+        except WorkOSError as e:
+            self._failed("Outbox not polled", e)
+            return
+        except (AttributeError, TypeError):
             self.metrics.add("gab_workos_requests_failed_total")
-            log.warning("[WorkOS] Outbox not polled: %s", e)
+            log.warning("[WorkOS] Unreadable outbox answer; not polled")
             return
         self._last_ok = self.clock()
         delivered, failed = [], []

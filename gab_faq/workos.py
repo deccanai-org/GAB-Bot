@@ -1,6 +1,7 @@
-"""Async client for the Work OS "Discord doubts" API (contract: PLMS docs/discord-gigi-integration.md).
+"""Async client for the Work OS "Discord doubts" API (contract: the Discord bot integration
+doc in the Work OS repo's docs/).
 
-Gigi reaches Work OS only through these calls, over HTTPS with a service-account key sent as
+This bot reaches Work OS only through these calls, over HTTPS with a service-account key sent as
 `Authorization: Bearer <key>`. The key is never logged or put in an error message. Every call has a
 5 second timeout and is retried a bounded number of times on a timeout, a connection error or a 5xx
 (never on a 4xx). A failure raises WorkOSError; callers decide what to fall back to.
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 
 import aiohttp
@@ -22,12 +24,23 @@ BACKOFF_SECONDS = 0.5
 DOWN_SECONDS = 30.0  # after a failed call, latency-sensitive callers skip Work OS for this long
 
 
-class WorkOSError(Exception):
-    """A Work OS call failed. The message never contains the key or the response body."""
+REASON_RE = re.compile(r"[a-z_]{1,40}")  # error codes such as not_linked, wrong_bot
 
-    def __init__(self, message: str, status: int | None = None):
+
+class WorkOSError(Exception):
+    """A Work OS call failed. The message never contains the key or the response body; `reason` is
+    the short error code Work OS gave on a 4xx (not_linked, not_eligible, not_registered, wrong_bot...)."""
+
+    def __init__(self, message: str, status: int | None = None, reason: str | None = None):
         super().__init__(message)
         self.status = status
+        self.reason = reason
+
+
+def _reason(data) -> str | None:
+    if isinstance(data, dict):
+        data = data.get("reason") or _reason(data.get("detail"))
+    return data if isinstance(data, str) and REASON_RE.fullmatch(data) else None
 
 
 class WorkOSClient:
@@ -97,7 +110,16 @@ class WorkOSClient:
                         continue  # retry
                     if status >= 400:
                         self._down_until = 0.0
-                        raise WorkOSError(f"{method} {path} -> HTTP {status}", status)
+                        try:
+                            reason = _reason(await response.json(content_type=None))
+                        except (ValueError, aiohttp.ClientError):
+                            reason = None
+                        raise WorkOSError(
+                            f"{method} {path} -> HTTP {status}"
+                            + (f" ({reason})" if reason else ""),
+                            status,
+                            reason,
+                        )
                     self._down_until = 0.0
                     return await response.json(content_type=None) if status != 204 else None
             except asyncio.TimeoutError:
@@ -139,6 +161,23 @@ class WorkOSClient:
         if after is not None:
             params["after"] = after
         return await self._request("GET", "/discord/outbox", params=params)
+
+    async def clock_link(self, discord_user_id, action: str) -> dict:
+        """A one-use link that opens the Work OS clock page: action is "in", "resume" or "out"."""
+        return await self._request(
+            "POST",
+            "/discord/clock-links",
+            body={"discord_user_id": str(discord_user_id), "action": action},
+        )
+
+    async def clock_pause(self, discord_user_id) -> dict | None:
+        # No retries: a repeated pause could be applied twice.
+        return await self._request(
+            "POST",
+            "/discord/clock/pause",
+            body={"discord_user_id": str(discord_user_id)},
+            retries=0,
+        )
 
     async def ack(self, delivered: list, failed: list[dict]) -> dict | None:
         return await self._request(

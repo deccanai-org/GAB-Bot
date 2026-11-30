@@ -27,13 +27,14 @@ class FakeClient:
     api_base = "https://workos.test"
     down = False
 
-    def __init__(self, fail=(), people=None, doubt_id="d-77"):
+    def __init__(self, fail=(), people=None, doubt_id="d-77", reasons=None):
         self.fail, self.people, self.doubt_id = set(fail), people, doubt_id
+        self.reasons = reasons or {}
         self.doubts, self.events, self.duty_calls = [], [], []
 
     def _maybe_fail(self, name):
         if name in self.fail:
-            raise WorkOSError(f"{name} failed")
+            raise WorkOSError(f"{name} failed", 403, self.reasons.get(name))
 
     async def create_doubt(self, payload):
         self._maybe_fail("create_doubt")
@@ -254,3 +255,25 @@ def test_support_request_still_delivers_when_work_os_is_down(tmp_path):
         tmp_path, client, lambda desk, i: desk.handle_throttle(i, "need more tasks", None, None)
     )
     assert len(ch["staff"].sent) == 1 and i.followup.sent
+
+
+def test_wrong_bot_on_intake_is_logged_and_never_breaks_the_card(tmp_path, caplog):
+    client = FakeClient(fail={"create_doubt"}, reasons={"create_doubt": "wrong_bot"})
+    answerer, bridge, ch, message = handle(
+        tmp_path, client, d.FakeDirectory(d.FakeDMUser(111111111))
+    )
+    assert len(ch.unanswered.sent) == 1 and message.replies
+    assert answerer.followup.tickets.doubt_id(11, 1) is None
+    assert "served by another bot" in caplog.text
+    assert "gab_workos_requests_failed_total 0" in bridge.metrics.render()
+
+
+def test_not_registered_falls_back_to_the_config_contact(tmp_path):
+    amtul = d.FakeDMUser(111111111)
+    client = FakeClient(
+        fail={"create_doubt", "on_duty"},
+        reasons={"create_doubt": "not_registered", "on_duty": "not_registered"},
+    )
+    answerer, bridge, ch, _ = handle(tmp_path, client, d.FakeDirectory(amtul))
+    assert len(amtul.sent) == 1 and len(ch.unanswered.sent) == 1
+    assert bridge._unregistered_logged is True

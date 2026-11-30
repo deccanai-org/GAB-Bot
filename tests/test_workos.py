@@ -158,3 +158,48 @@ def test_unreachable_host_raises_workos_error():
             await client.close()
 
     run(scenario())
+
+
+def test_error_reason_codes_are_kept_but_arbitrary_bodies_are_not():
+    async def scenario(client, api):
+        reasons = []
+        for path in ("/discord/a", "/discord/b", "/discord/c"):
+            with pytest.raises(WorkOSError) as error:
+                await client._request("GET", path)
+            reasons.append((error.value.status, error.value.reason, str(error.value)))
+        return reasons
+
+    reasons = run(
+        with_api(
+            {
+                "/discord/a": [(403, {"reason": "not_registered"})],
+                "/discord/b": [(409, {"detail": {"reason": "wrong_bot"}})],
+                "/discord/c": [(403, {"reason": f"Bad key {KEY}"})],
+            },
+            scenario,
+        )
+    )
+    assert reasons[0] == (403, "not_registered", "GET /discord/a -> HTTP 403 (not_registered)")
+    assert reasons[1][:2] == (409, "wrong_bot")
+    assert reasons[2][1] is None and KEY not in reasons[2][2]
+
+
+def test_clock_routes_send_the_contract_bodies_and_pause_is_not_retried():
+    async def scenario(client, api):
+        assert (await client.clock_link(42, "in"))["url"] == "https://w/c"
+        with pytest.raises(WorkOSError):
+            await client.clock_pause(42)
+        return api.seen
+
+    seen = run(
+        with_api(
+            {
+                "/discord/clock-links": [(200, {"url": "https://w/c", "expires_at": "x"})],
+                "/discord/clock/pause": [(503, {})],
+            },
+            scenario,
+        )
+    )
+    assert seen[0][4] == {"discord_user_id": "42", "action": "in"}
+    assert [s[1] for s in seen] == ["/discord/clock-links", "/discord/clock/pause"]  # one pause try
+    assert seen[1][4] == {"discord_user_id": "42"}
