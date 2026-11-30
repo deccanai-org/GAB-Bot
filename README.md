@@ -168,6 +168,18 @@ Every part of a long reply references the original question. The button changes
 to ?Sent to the team? only after the staff card is delivered. Failed delivery
 keeps it usable and reports the failure instead of confirming success.
 
+## Work OS integration (Discord doubts)
+
+With `gab_faq.workos.enabled: true`, Gigi also talks to Work OS over HTTPS (service-account
+key, no database access): each staff card is reported as a doubt, the card names the people
+Work OS says are on duty, the cards get Claim, Can't answer and Open in Work OS buttons, and
+Gigi performs what Work OS queues for Discord (thread replies, DMs, card updates, control-panel
+posts) by polling its outbox. Settings are in the `workos:` block of `config.yaml`; the
+environment values are `WORKOS_API_KEY` (secret), `WORKOS_API_BASE` and `WORKOS_APP_BASE`.
+The route contract is `docs/discord-gigi-integration.md` in the Work OS repo. Off by default;
+with it off, or when Work OS errors or times out, Gigi uses the contacts in `support.contacts`
+and its own reminder exactly as before. Details: `docs/operations.md`.
+
 ## Data and deployment
 
 | File | Purpose |

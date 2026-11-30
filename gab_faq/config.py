@@ -7,6 +7,8 @@ Two places, the same as the rest of the bot:
       DISCORD_TOKEN       the same bot token the rest of bot.py uses
       SLACK_BOT_TOKEN, SLACK_APP_TOKEN   only for the Slack bot
       DASHSCOPE_API_KEY   Qwen3-Omni-Flash in Alibaba Cloud Model Studio (Singapore)
+      WORKOS_API_KEY      Work OS service-account key (only with gab_faq.workos.enabled)
+    Not secret, but also from the environment: WORKOS_API_BASE, WORKOS_APP_BASE (Work OS API / app origins).
 
 Secrets are never written in code or in config.yaml.
 """
@@ -50,7 +52,13 @@ def load_secret_files(directory: Path) -> list[str]:
     return loaded
 
 
-SECRET_NAMES = ("DISCORD_TOKEN", "DASHSCOPE_API_KEY", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN")
+SECRET_NAMES = (
+    "DISCORD_TOKEN",
+    "DASHSCOPE_API_KEY",
+    "SLACK_BOT_TOKEN",
+    "SLACK_APP_TOKEN",
+    "WORKOS_API_KEY",
+)
 
 
 def normalize_secrets() -> list[str]:
@@ -292,6 +300,53 @@ def _knowledge_updates(section: dict | None) -> KnowledgeUpdatesSettings:
 
 
 @dataclass(frozen=True)
+class WorkOSSettings:
+    """gab_faq.workos in config.yaml: the Work OS "Discord doubts" integration (gab_faq/workos.py,
+    gab_faq/workos_bridge.py). Off by default; Gigi then behaves exactly as without it."""
+
+    enabled: bool = False
+    poll_seconds: int = 15  # how often the outbox is polled
+    channel_refresh_minutes: int = 10  # how often GET /discord/channels is repeated
+    report_doubts: bool = True  # POST /discord/doubts for every staff card
+    use_on_duty: bool = True  # name the people Work OS says are on duty on the card
+    outbox: bool = True  # perform what Work OS queues for Discord
+    disable_local_reminder_when_live: bool = True  # no 60-minute reminder while the outbox is live
+
+    def __post_init__(self):
+        for name in (
+            "enabled",
+            "report_doubts",
+            "use_on_duty",
+            "outbox",
+            "disable_local_reminder_when_live",
+        ):
+            if type(getattr(self, name)) is not bool:
+                raise ValueError(f"gab_faq.workos.{name} must be true or false")
+        if not 5 <= self.poll_seconds <= 3600:
+            raise ValueError("gab_faq.workos.poll_seconds must be between 5 and 3600")
+        if not 1 <= self.channel_refresh_minutes <= 1440:
+            raise ValueError("gab_faq.workos.channel_refresh_minutes must be between 1 and 1440")
+
+
+def _workos(section: dict | None) -> WorkOSSettings:
+    section = section or {}
+    d = WorkOSSettings()
+    unknown = set(section) - set(d.__dataclass_fields__)
+    if unknown:
+        raise ValueError(f"gab_faq.workos: unknown setting(s) {sorted(unknown)}")
+    try:
+        return WorkOSSettings(**{k: section.get(k, getattr(d, k)) for k in d.__dataclass_fields__})
+    except TypeError as error:  # e.g. a list where a number belongs
+        raise ValueError(f"gab_faq.workos: {error}") from error
+
+
+def _origin(value: str | None) -> str:
+    """An http(s) origin without a trailing slash, or "" when unset or not a web address."""
+    text = str(value or "").strip().rstrip("/")
+    return text if text.startswith(("https://", "http://")) else ""
+
+
+@dataclass(frozen=True)
 class Settings:
     runtime: RuntimeSettings = field(default_factory=RuntimeSettings)
     enabled: bool = False
@@ -310,6 +365,8 @@ class Settings:
     # Contacts, /throttle-request and /task-issue (routing.py, support.py).
     support: SupportSettings = field(default_factory=SupportSettings)
     knowledge_updates: KnowledgeUpdatesSettings = field(default_factory=KnowledgeUpdatesSettings)
+    # Work OS "Discord doubts" integration (workos.py); needs the three env values below.
+    workos: WorkOSSettings = field(default_factory=WorkOSSettings)
     environment: str = "staging"  # staging (replies start with [TEST BOT]) | production
     max_history_messages: int = 4
     model_limits: ModelLimits = field(default_factory=ModelLimits)
@@ -333,6 +390,9 @@ class Settings:
     slack_bot_token: str = field(default="", repr=False)
     slack_app_token: str = field(default="", repr=False)
     dashscope_api_key_set: bool = field(default=False, repr=False)
+    workos_api_key: str = field(default="", repr=False)
+    workos_api_base: str = ""
+    workos_app_base: str = ""
 
     def __post_init__(self):
         if self.engine not in ENGINES:
@@ -393,6 +453,7 @@ def load_settings(config_path: Path = CONFIG_PATH) -> Settings:
         followup=_followup(faq.get("followup")),
         support=_support(faq.get("support")),
         knowledge_updates=_knowledge_updates(faq.get("knowledge_updates")),
+        workos=_workos(faq.get("workos")),
         environment=environment,
         max_history_messages=int(faq.get("max_history_messages", 4)),
         model_limits=ModelLimits.parse(faq.get("model_limits")),
@@ -412,4 +473,7 @@ def load_settings(config_path: Path = CONFIG_PATH) -> Settings:
         slack_bot_token=os.environ.get("SLACK_BOT_TOKEN", ""),
         slack_app_token=os.environ.get("SLACK_APP_TOKEN", ""),
         dashscope_api_key_set=bool(os.environ.get("DASHSCOPE_API_KEY", "").strip()),
+        workos_api_key=os.environ.get("WORKOS_API_KEY", "").strip(),
+        workos_api_base=_origin(os.environ.get("WORKOS_API_BASE")),
+        workos_app_base=_origin(os.environ.get("WORKOS_APP_BASE")),
     )

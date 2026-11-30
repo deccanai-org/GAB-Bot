@@ -158,6 +158,31 @@ raise the account limit first, then raise `provider_requests_per_minute` to stay
 below the new limit. Watch the log line "Qwen request turned away: provider
 request cap reached"; frequent occurrences mean the cap is the bottleneck.
 
+## Work OS integration
+
+`gab_faq.workos` in `config.yaml` (all off until `enabled: true`). It also needs the environment
+values `WORKOS_API_KEY` (service-account key with a write grant on the `discord` area; read from the
+environment or `/app/secrets/WORKOS_API_KEY`), `WORKOS_API_BASE` and `WORKOS_APP_BASE`. If any is
+missing the integration stays off and a warning is logged at start-up (never the key).
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `false` | Master switch. |
+| `poll_seconds` | `15` | Outbox poll interval (5 to 3600). |
+| `channel_refresh_minutes` | `10` | `GET /discord/channels` refresh (1 to 1440). |
+| `report_doubts` | `true` | `POST /discord/doubts` after each staff card, `/throttle-request` and `/task-issue`. |
+| `use_on_duty` | `true` | Name the people from `GET /discord/on-duty` on the card; Work OS pings them, Gigi does not DM them. |
+| `outbox` | `true` | Perform the queued actions (`thread_message`, `dm`, `card_update`, `control_panel_post`) and ack them. |
+| `disable_local_reminder_when_live` | `true` | Skip the 60-minute reminder while the outbox poll is succeeding; reply detection continues. |
+
+Fail-safe behaviour: reporting, button events and the outbox run in the background and never delay an
+answer; on-duty is tried once with a 2 second limit and skipped for 30 seconds after a failure; every
+failure falls back to `support.contacts` and the local reminder. The outbox cursor (`workos:outbox`) and
+the Work OS doubt id of each ticket are kept in `faq_state.sqlite3` on the output volume. Mentions in
+outbox text come only from `mention_user_ids`; `@everyone`, `@here` and role mentions are removed.
+Metrics: `gab_workos_requests_failed_total`, `gab_workos_doubts_reported_total`,
+`gab_workos_outbox_delivered_total`, `gab_workos_outbox_failed_total`.
+
 ## Backups, restore, and retention
 
 ```sh

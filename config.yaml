@@ -488,6 +488,20 @@ gab_faq:
     request_cooldown_seconds: 60       # per person, per command
     max_attachment_mb: 8               # per screenshot
 
+  # Work OS "Discord doubts" (docs/operations.md). Gigi reports each staff card to Work OS, names the
+  # people Work OS says are on duty, and performs what Work OS queues for Discord (pings, DMs, card
+  # updates). Off by default: Gigi then behaves exactly as without it. When on it also needs the
+  # environment values WORKOS_API_KEY (secret), WORKOS_API_BASE and WORKOS_APP_BASE. If Work OS
+  # fails or is slow, Gigi falls back to the contacts above and its own reminder.
+  workos:
+    enabled: false
+    poll_seconds: 15                 # outbox poll interval
+    channel_refresh_minutes: 10      # channel-to-project map refresh
+    report_doubts: true              # POST each staff card to Work OS
+    use_on_duty: true                # name Work OS's on-duty people on the card (no DM from Gigi)
+    outbox: true                     # perform Work OS's queued Discord actions
+    disable_local_reminder_when_live: true   # skip the 60-minute reminder while the outbox is live
+
   slack:
     # Slack uses channel IDs (e.g. C0123ABCD), not names.
     answer_channels: []

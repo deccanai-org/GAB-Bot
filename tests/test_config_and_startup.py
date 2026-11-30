@@ -218,3 +218,37 @@ def test_bucketing_watches_gab_sections_and_exports_the_section(tmp_path):
     assert "RESULT True False True GAB Phase 7 Conversation QC True" in result.stdout
     # Buttons under results and on the main panel keep working on old messages / after restarts.
     assert "PERSISTENT True True" in result.stdout
+
+
+def test_workos_defaults_to_off_and_repo_config_ships_it_disabled(tmp_path):
+    workos = load_settings(ROOT / "config.yaml").workos
+    assert workos.enabled is False and (workos.poll_seconds, workos.channel_refresh_minutes) == (
+        15,
+        10,
+    )
+    p = tmp_path / "c.yaml"
+    p.write_text("gab_faq:\n  enabled: true\n", encoding="utf-8")
+    assert load_settings(p).workos.enabled is False
+
+
+@pytest.mark.parametrize(
+    "section",
+    ["enabled: yes-please", "poll_seconds: 1", "channel_refresh_minutes: 0", "polll_seconds: 15"],
+)
+def test_workos_settings_are_validated(tmp_path, section):
+    p = tmp_path / "c.yaml"
+    p.write_text(f"gab_faq:\n  workos:\n    {section}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="workos"):
+        load_settings(p)
+
+
+def test_workos_secret_and_origins_come_from_the_environment(tmp_path, monkeypatch):
+    p = tmp_path / "c.yaml"
+    p.write_text("gab_faq:\n  workos: {enabled: true}\n", encoding="utf-8")
+    monkeypatch.setenv("WORKOS_API_KEY", "wos_abc")
+    monkeypatch.setenv("WORKOS_API_BASE", "https://api.example.test/")
+    monkeypatch.setenv("WORKOS_APP_BASE", "not-a-url")
+    s = load_settings(p)
+    assert s.workos.enabled and s.workos_api_key == "wos_abc"
+    assert s.workos_api_base == "https://api.example.test" and s.workos_app_base == ""
+    assert "wos_abc" not in repr(s)
