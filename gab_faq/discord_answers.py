@@ -33,6 +33,7 @@ from .replies import DEFAULT_ANNOUNCEMENTS, REPEAT_VIA, QuestionLog, format_repl
 from .routing import classify, hint_for
 from .search import is_small_talk
 from .topics import TopicTracker
+from .workos_bridge import build_workos
 
 log = logging.getLogger(__name__)
 
@@ -145,6 +146,11 @@ class FaqAnswerer:
         )
         self._delivery_locks = WeakValueDictionary()
         self.followup = Followup(self, settings.followup)
+        # Work OS "Discord doubts" (None unless switched on and configured).
+        self.workos = build_workos(
+            bot, settings, self.followup.tickets, getattr(bot, "metrics", None)
+        )
+        self.followup.workos = self.workos
         # The PM's private upload channel (None unless switched on in config.yaml).
         self.updates = build_knowledge_updates(bot, settings)
         self.repeats = RepeatTracker(settings.repeat_limit)
@@ -439,6 +445,12 @@ class FaqAnswerer:
             return False
         in_dm = message.guild is None
         contact = self.settings.support.contact(answer.route) if answer.route else None
+        workos = None if in_dm else self.workos
+        # Work OS decides who is on duty (and pings them itself); None means use the config contact.
+        duty = await workos.on_duty(message.channel, answer.route) if workos else None
+        route_to = f"{contact.name} ({contact.label})" if contact else ""
+        if duty:
+            route_to = ", ".join(duty) + (f" ({contact.label})" if contact else "")
         embed = build_unanswered_embed(
             asker=f"{message.author.mention} ({message.author})",
             where="Direct message to the bot" if in_dm else message.channel.mention,
@@ -447,7 +459,7 @@ class FaqAnswerer:
             answer=answer,
             jump_url=None if in_dm else message.jump_url,
             footer=card_footer(message.channel.id, message.id, message.author.id),
-            route_to=f"{contact.name} ({contact.label})" if contact else "",
+            route_to=route_to,
         )
         # The card pings nobody. The routed contact (if a mention is configured) is told by direct
         # message instead; they are pinged in the staff channel only if that DM fails.
@@ -459,20 +471,36 @@ class FaqAnswerer:
             )
             if posted is not None:
                 await self.followup.track(posted, target)
+                if workos:
+                    workos.report(
+                        ticket=(message.channel.id, message.id),
+                        guild_id=message.guild.id,
+                        channel=message.channel,
+                        message_id=message.id,
+                        jump_url=message.jump_url,
+                        author=message.author,
+                        content=question,
+                        ai_attempt=answer.text,
+                        lane=answer.route,
+                        source="gigi_card",
+                        raised_at=message.created_at,
+                        card=posted,
+                    )
         except discord.HTTPException:
             log.exception(
                 "[FAQ] Couldn't post to #%s (does the bot have Send Messages + Embed Links there?)",
                 getattr(target, "name", target),
             )
             return False
-        await notify_contact(
-            self.bot,
-            target,
-            contact,
-            embed=embed,
-            card=posted,
-            intro=f"A question needs your help ({contact.label})." if contact else "",
-        )
+        if not duty:
+            await notify_contact(
+                self.bot,
+                target,
+                contact,
+                embed=embed,
+                card=posted,
+                intro=f"A question needs your help ({contact.label})." if contact else "",
+            )
         return True
 
 
@@ -519,5 +547,5 @@ def _setup(bot: discord.Client, config_path=None) -> FaqAnswerer | None:
     if settings.support.enabled and getattr(bot, "tree", None) is not None:
         from .support import SupportDesk  # imported here: support.py uses this module's helpers
 
-        SupportDesk(bot, settings, question_log).register(bot.tree)
+        SupportDesk(bot, settings, question_log, workos=answerer.workos).register(bot.tree)
     return answerer

@@ -181,6 +181,7 @@ class Followup:
         self._loop: tasks.Loop | None = None
         self._escalation_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
         self._delivered: OrderedDict[int, None] = OrderedDict()
+        self.workos = None  # the Work OS bridge, set by FaqAnswerer when the integration is on
 
     def card_view(self) -> CardView:
         return CardView(self)
@@ -192,6 +193,8 @@ class Followup:
         """Called during application setup: makes old buttons work again and starts the checks."""
         self.bot.add_view(CardView(self))
         self.bot.add_view(ReplyView(self))
+        if self.workos:
+            await self.workos.start()
         if self._loop is None:
             self._loop = tasks.loop(minutes=self.settings.check_every_minutes)(self.check_once)
             self._loop.start()
@@ -213,6 +216,8 @@ class Followup:
 
     async def close(self) -> None:
         self.stop()
+        if self.workos:
+            await self.workos.close()
         task = self._loop.get_task() if self._loop else None
         if task and task is not asyncio.current_task():
             await asyncio.gather(task, return_exceptions=True)
