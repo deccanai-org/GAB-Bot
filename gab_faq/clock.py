@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import logging
 import time
+from typing import Literal
+from urllib.parse import quote, urlsplit
 
 import discord
 from discord import app_commands
@@ -72,7 +74,76 @@ class ClockDesk:
         )
         tree.add_command(link_command("out", "Clock out of Work OS (opens a one-time link)."))
         tree.add_command(pause)
-        log.info("[WorkOS] Clock commands registered: /clockin, /break, /resume, /clockout")
+
+        @app_commands.command(
+            name="oncall", description="See who is available for this project's doubts."
+        )
+        async def oncall(
+            interaction: discord.Interaction,
+            lane: Literal["any", "task_qc", "playground", "payment", "environment_reset"] = "any",
+        ):
+            await desk.handle_duty(interaction, "oncall", lane)
+
+        @app_commands.command(name="rota", description="Open this project's rota in Work OS.")
+        async def rota(interaction: discord.Interaction):
+            await desk.handle_duty(interaction, "rota")
+
+        tree.add_command(oncall)
+        tree.add_command(rota)
+        log.info(
+            "[WorkOS] Commands registered: /clockin, /break, /resume, /clockout, /oncall, /rota"
+        )
+
+    async def handle_duty(self, interaction, name: str, lane: str = "any") -> None:
+        """Privately show mapped-channel coverage or its authenticated Work OS rota link."""
+        if not await self._ready(interaction, name):
+            return
+        if getattr(interaction, "guild", None) is None or interaction.channel is None:
+            await interaction.followup.send(
+                "Use this in a project's mapped doubt channel.", ephemeral=True
+            )
+            return
+        try:
+            await self.workos.refresh_channels_if_due()
+            row = self.workos.doubt_channel(interaction.channel)
+            if not row:
+                await interaction.followup.send(
+                    "This channel is not mapped to an enabled Discord project.", ephemeral=True
+                )
+                return
+            if name == "oncall":
+                data = await self.workos.client.on_duty(
+                    self.workos.registered_channel_id(interaction.channel),
+                    lane,
+                )
+                people = data["people"]
+                names = ", ".join(scrub_mentions(str(p["name"])) for p in people)
+                text = (
+                    f"{data['tier']} · {lane.replace('_', ' ')}: {names}"
+                    if names
+                    else f"Nobody is available for {lane.replace('_', ' ')} right now."
+                )
+                await interaction.followup.send(
+                    text[:1900], ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
+                )
+                return
+            base = self.workos.app_base.rstrip("/")
+            parsed = urlsplit(base)
+            if parsed.scheme != "https" or not parsed.netloc or not row.get("project_name"):
+                raise ValueError("app URL or project name missing")
+            url = f"{base}/project-management/project/{quote(row['project_name'], safe='')}?discord=1&discord_section=rota"
+            view = discord.ui.View(timeout=None)
+            view.add_item(discord.ui.Button(label="Open rota", url=url))
+            await interaction.followup.send(
+                "Open the project rota in Work OS. Your normal project access applies.",
+                view=view,
+                ephemeral=True,
+            )
+        except WorkOSError as error:
+            await interaction.followup.send(explain(error), ephemeral=True)
+        except (KeyError, TypeError, ValueError):
+            log.warning("[WorkOS] /%s: unreadable project coverage", name)
+            await interaction.followup.send(UNAVAILABLE, ephemeral=True)
 
     async def _ready(self, interaction, name: str) -> bool:
         """Defer privately, unless this person used the command a moment ago."""

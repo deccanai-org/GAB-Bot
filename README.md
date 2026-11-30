@@ -184,6 +184,9 @@ and its own reminder exactly as before. Details: `docs/operations.md`.
 With Work OS on, `/clockin`, `/resume` and `/clockout` reply privately with a one-use link
 that opens the Work OS clock page, and `/break` pauses the person's clock. They need the
 person's Discord to be linked in Work OS and are absent when the integration is off.
+In a mapped project doubt channel, `/oncall` privately shows the currently available tier for a
+lane; `/rota` opens that project's rota in Work OS, where normal sign-in and project access apply.
+Both work in threads through the mapped parent. They do not post public mentions or edit the rota.
 
 Enabled projects' mapped doubt channels also accept questions outside the configured GAB answer
 channels. Without the project's admin approval for bot answers, messages go straight to a staff

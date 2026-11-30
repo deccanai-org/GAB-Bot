@@ -81,7 +81,7 @@ def use(tree, name):
 
 def test_every_command_is_registered():
     _, tree = setup(Client())
-    assert set(tree.commands) == {"clockin", "resume", "clockout", "break"}
+    assert set(tree.commands) == {"clockin", "resume", "clockout", "break", "oncall", "rota"}
 
 
 @pytest.mark.parametrize(
