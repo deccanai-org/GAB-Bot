@@ -25,6 +25,7 @@ The OS-backed owner lock prevents two local processes using the same output dire
 | `support.py`, `slack_app.py` | Support commands and Slack transport |
 | `storage.py`, `replies.py` | Sanitized atomic snapshots, structured logs, and JSONL question/request logs |
 | `tickets.py` | Durable ticket state, fair polling, and forward scan cursors |
+| `workos.py`, `workos_bridge.py` | Optional Work OS client, doubt reporting, on-duty contacts, outbox poller (off by default; see operations.md) |
 | `operations.py`, `runtime_config.py` | Bounded inference, single ownership, health, metrics, and limits |
 | `backups.py` | Consistent SQLite backups, checksums, integrity checks, and safe restore |
 | `discord_bot/settings.py` | Collection/export/admin configuration |
