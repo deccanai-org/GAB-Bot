@@ -216,6 +216,12 @@ class Followup:
         return CardView(self, answered=answered, doubt_id=doubt_id)
 
     @property
+    def local_reminders(self) -> bool:
+        """False while Work OS owns the reminders (its outbox is live and the config says so)."""
+        w = self.workos
+        return not (w and w.settings.disable_local_reminder_when_live and w.live)
+
+    @property
     def app_base(self) -> str:
         return self.workos.app_base if self.workos else ""
 
@@ -354,6 +360,7 @@ class Followup:
                 if (
                     ticket.status == "open"
                     and now.timestamp() - ticket.posted_at >= self.settings.after_minutes * 60
+                    and self.local_reminders
                 ):
                     due.setdefault(channel.id, (channel, []))[1].append((message, card))
             except discord.NotFound:

@@ -12,15 +12,20 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 
 import discord
+from discord.ext import tasks
 
 from .config import Settings
+from .discord_common import find_text_channel
 from .operations import Metrics
 from .redact import redact_secrets, scrub_mentions
+from .replies import split_message
 from .tickets import TicketStore
 from .workos import WorkOSClient, WorkOSError
 
@@ -28,6 +33,65 @@ log = logging.getLogger(__name__)
 
 ON_DUTY_TIMEOUT = 2.0  # seconds; shorter than the 5 s default because a card waits for it
 TEXT_LIMIT = 4000  # question / AI reply text sent to Work OS
+CURSOR_KEY = "workos:outbox"  # in the ticket store's cursors table
+OUTBOX_LIMIT = 50
+DISCORD_LIMIT = 2000
+CARD_FIELD = "Work OS"  # the embed field card_update writes
+MASS_RE = re.compile(r"@(?:everyone|here)\b", re.IGNORECASE)
+ROLE_RE = re.compile(r"<@&\d+>")
+USER_RE = re.compile(r"<@!?(\d+)>")
+
+
+class OutboxFailure(Exception):
+    """An outbox item that can't be performed; the message is the reason reported to Work OS."""
+
+
+def _user_ids(values) -> list[str]:
+    return list(dict.fromkeys(str(v) for v in values or [] if str(v).isdigit()))
+
+
+def outbox_text(text: str, user_ids: list[str]) -> str:
+    """Outbox text made safe to post: @everyone, @here and role mentions are removed, and so is any
+    user mention that isn't in `user_ids`; then the people in `user_ids` are mentioned up front if
+    the text doesn't already."""
+    text = ROLE_RE.sub("", MASS_RE.sub("", text or ""))
+    text = USER_RE.sub(lambda m: m.group(0) if m.group(1) in user_ids else "", text).strip()
+    missing = [f"<@{i}>" for i in user_ids if not re.search(rf"<@!?{i}>", text)]
+    return " ".join(missing + [text]).strip()
+
+
+def outbox_mentions(user_ids: list[str]) -> discord.AllowedMentions:
+    """Pings only the users the payload names: never everyone or any role."""
+    return discord.AllowedMentions(
+        everyone=False,
+        roles=False,
+        users=[discord.Object(id=int(i)) for i in user_ids] or False,
+        replied_user=False,
+    )
+
+
+def _label(value) -> str:
+    if isinstance(value, dict):
+        return str(value.get("name") or value.get("discord_user_id") or "")
+    if isinstance(value, (list, tuple)):
+        return ", ".join(filter(None, (_label(v) for v in value)))
+    return "" if value is None else str(value)
+
+
+def card_status_text(payload: dict) -> str:
+    parts = [
+        f"{name}: {_label(payload.get(key))}"
+        for name, key in (
+            ("Status", "status"),
+            ("Tier", "tier"),
+            ("Pinged", "pinged"),
+            ("Assignee", "assignee"),
+        )
+        if _label(payload.get(key))
+    ]
+    if payload.get("overdue"):
+        parts.append("OVERDUE")
+    return scrub_mentions(redact_secrets(" | ".join(parts)))[:1024] or "-"
 
 
 def _clean(text: str | None) -> str:
@@ -97,6 +161,9 @@ class WorkOSBridge:
         self._channels: dict[str, dict] = {}
         self._next_refresh = 0.0
         self._tasks: set[asyncio.Task] = set()
+        self._loop: tasks.Loop | None = None
+        self._last_ok = float("-inf")  # when the outbox was last polled successfully
+        self._done: OrderedDict = OrderedDict()  # outbox ids already performed (ack may be retried)
 
     # --- background work ---
 
@@ -114,6 +181,11 @@ class WorkOSBridge:
             log.exception("[WorkOS] Background call failed")
 
     async def close(self) -> None:
+        if self._loop is not None:
+            self._loop.cancel()
+            task = self._loop.get_task()
+            if task and task is not asyncio.current_task():
+                await asyncio.gather(task, return_exceptions=True)
         for task in list(self._tasks):
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
@@ -231,11 +303,176 @@ class WorkOSBridge:
         if doubt_id:
             self.spawn(self.send_event(doubt_id, kind, actor_id))
 
-    # --- lifecycle (the outbox poller is added with the outbox) ---
+    # --- outbox (GET /discord/outbox, POST /discord/outbox/ack) ---
+
+    @property
+    def live(self) -> bool:
+        """True while the outbox is being polled successfully: Work OS then owns the reminders.
+        A few missed polls end it, so Gigi's own reminder takes over if Work OS goes away."""
+        recent = self.clock() - self._last_ok <= max(60.0, 5 * self.settings.poll_seconds)
+        return self.settings.outbox and recent
+
+    async def poll_outbox(self) -> None:
+        cursor = await asyncio.to_thread(self.tickets.cursor, CURSOR_KEY)
+        try:
+            data = await self.client.outbox(cursor, OUTBOX_LIMIT)
+            items = [i for i in data.get("items") or [] if isinstance(i, dict) and "id" in i]
+        except (WorkOSError, AttributeError, TypeError) as e:
+            self.metrics.add("gab_workos_requests_failed_total")
+            log.warning("[WorkOS] Outbox not polled: %s", e)
+            return
+        self._last_ok = self.clock()
+        delivered, failed = [], []
+        for item in items:
+            if item["id"] in self._done:  # performed earlier, ack didn't go through: only re-ack
+                delivered.append(item["id"])
+                continue
+            try:
+                await self._perform(item)
+            except OutboxFailure as e:
+                failed.append({"id": item["id"], "error": str(e)})
+                continue
+            except Exception:
+                log.exception("[WorkOS] Outbox item %s failed", item["id"])
+                failed.append({"id": item["id"], "error": "unexpected error"})
+                continue
+            delivered.append(item["id"])
+            self._done[item["id"]] = None
+            if len(self._done) > 1024:
+                self._done.popitem(last=False)
+        if not items:
+            return
+        try:
+            await self.client.ack(delivered, failed)
+        except WorkOSError as e:  # the same items come back next poll and are only re-acked
+            self.metrics.add("gab_workos_requests_failed_total")
+            log.warning("[WorkOS] Outbox ack failed: %s", e)
+            return
+        self.metrics.add("gab_workos_outbox_delivered_total", len(delivered))
+        self.metrics.add("gab_workos_outbox_failed_total", len(failed))
+        for entry in failed:
+            log.warning("[WorkOS] Outbox item %s not delivered: %s", entry["id"], entry["error"])
+        # Failed items stay behind the cursor so they are offered again.
+        next_after = data.get("next_after")
+        if not failed and str(next_after).isdigit():
+            await asyncio.to_thread(self.tickets.advance, CURSOR_KEY, int(next_after))
+
+    async def _perform(self, item: dict) -> None:
+        handler = {
+            "thread_message": self._thread_message,
+            "dm": self._dm,
+            "card_update": self._card_update,
+            "control_panel_post": self._control_panel_post,
+        }.get(item.get("action"))
+        if handler is None:
+            raise OutboxFailure(f"unsupported action {str(item.get('action'))[:40]!r}")
+        try:
+            await handler(item.get("payload") or {})
+        except discord.Forbidden:
+            raise OutboxFailure("Discord refused (missing permission)") from None
+        except discord.NotFound:
+            raise OutboxFailure("Discord target not found") from None
+        except discord.HTTPException as e:
+            raise OutboxFailure(f"Discord error {e.status}") from None
+        except (KeyError, TypeError, ValueError):
+            raise OutboxFailure("malformed payload") from None
+
+    async def _channel(self, channel_id):
+        channel = self.bot.get_channel(int(channel_id))
+        return channel or await self.bot.fetch_channel(int(channel_id))
+
+    async def _send(self, target, text: str, mentions, reply_to=None) -> None:
+        if not text:
+            raise OutboxFailure("empty text")
+        for i, chunk in enumerate(split_message(text, DISCORD_LIMIT)):
+            if reply_to is not None and i == 0:
+                await reply_to.reply(chunk, allowed_mentions=mentions)
+            else:
+                await target.send(chunk, allowed_mentions=mentions)
+
+    async def _thread_message(self, p: dict) -> None:
+        ids = _user_ids(p.get("mention_user_ids"))
+        text, mentions = outbox_text(p["text"], ids), outbox_mentions(ids)
+        if p.get("thread_id"):
+            await self._send(await self._channel(p["thread_id"]), text, mentions)
+            return
+        channel = await self._channel(p["channel_id"])
+        reply_to = (
+            await channel.fetch_message(int(p["message_id"])) if p.get("message_id") else None
+        )
+        await self._send(channel, text, mentions, reply_to)
+
+    async def _dm(self, p: dict) -> None:
+        user_id = int(p["discord_user_id"])
+        links = p.get("links") or {}
+        lines = [outbox_text(p["text"], [])] + [
+            f"{name}: {links[key]}"
+            for name, key in (("Discord", "discord"), ("Work OS", "workos"))
+            if str(links.get(key) or "").startswith("https://")
+        ]
+        try:
+            user = self.bot.get_user(user_id) or await self.bot.fetch_user(user_id)
+            await user.send("\n".join(lines)[:DISCORD_LIMIT], allowed_mentions=outbox_mentions([]))
+        except discord.Forbidden:
+            raise OutboxFailure("DMs closed") from None
+
+    async def _card_update(self, p: dict) -> None:
+        channel = await self._channel(p["staff_card_channel_id"])
+        message = await channel.fetch_message(int(p["staff_card_message_id"]))
+        if not message.embeds:
+            raise OutboxFailure("card has no embed")
+        embed = discord.Embed.from_dict(message.embeds[0].to_dict())
+        for index, field in enumerate(embed.fields):
+            if field.name == CARD_FIELD:
+                embed.remove_field(index)
+                break
+        embed.add_field(name=CARD_FIELD, value=card_status_text(p), inline=False)
+        await message.edit(embed=embed)  # no view argument: the buttons stay as they are
+
+    async def _control_panel_post(self, p: dict) -> None:
+        channel_id = self.control_panel_channel_id()
+        if channel_id:
+            channel = await self._channel(channel_id)
+        else:
+            channel = next(
+                (
+                    c
+                    for c in (
+                        find_text_channel(g, self.control_channel)
+                        for g in getattr(self.bot, "guilds", [])
+                    )
+                    if c
+                ),
+                None,
+            )
+        if channel is None:
+            raise OutboxFailure("control panel channel not found")
+        await self._send(channel, outbox_text(p["text"], []), outbox_mentions([]))
+
+    # --- lifecycle ---
+
+    async def tick(self) -> None:
+        if hasattr(self.bot, "wait_until_ready"):
+            await self.bot.wait_until_ready()
+        try:
+            await self.refresh_channels_if_due()
+            if self.settings.outbox:
+                await self.poll_outbox()
+        except Exception:
+            log.exception("[WorkOS] Poll failed; will try again")
 
     async def start(self) -> None:
-        self.spawn(self.refresh_channels_if_due())
-        log.info("[WorkOS] Integration ON (%s)", self.client.api_base)
+        if self._loop is None:
+            self._loop = tasks.loop(seconds=self.settings.poll_seconds)(self.tick)
+            self._loop.start()
+        log.info(
+            "[WorkOS] Integration ON (%s): doubts %s, on-duty %s, outbox %s every %ds",
+            self.client.api_base,
+            "on" if self.settings.report_doubts else "off",
+            "on" if self.settings.use_on_duty else "off",
+            "on" if self.settings.outbox else "off",
+            self.settings.poll_seconds,
+        )
 
 
 def build_workos(bot, settings: Settings, tickets: TicketStore, metrics=None):
