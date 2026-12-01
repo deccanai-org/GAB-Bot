@@ -22,8 +22,11 @@ from datetime import datetime
 import discord
 from discord.ext import tasks
 
+from .classification import Categories
+from .classification import build as build_classification
 from .config import Settings
 from .discord_common import find_text_channel
+from .handoff_queue import HandoffQueue
 from .operations import Metrics
 from .redact import redact_secrets, scrub_mentions
 from .replies import split_message
@@ -125,8 +128,11 @@ def doubt_payload(
     lane: str,
     source: str,
     raised_at: datetime,
-    card,
+    card=None,
     title: str = "",
+    handoff_reason: str = "",
+    classification: dict | None = None,
+    faq_answer_message_id=None,
 ) -> dict:
     """The POST /discord/doubts body. Ids go as strings (Discord ids exceed what JSON numbers hold
     safely); content and the AI attempt are redacted here."""
@@ -141,9 +147,17 @@ def doubt_payload(
         "lane": lane or "any",
         "source": source,
         "raised_at": raised_at.isoformat(),
-        "staff_card_channel_id": str(card.channel.id),
-        "staff_card_message_id": str(card.id),
     }
+    if card is not None:
+        body["staff_card_channel_id"] = str(card.channel.id)
+        body["staff_card_message_id"] = str(card.id)
+    if handoff_reason:
+        body["handoff_reason"] = handoff_reason
+        body["faq_answer_message_id"] = (
+            str(faq_answer_message_id) if faq_answer_message_id else None
+        )
+    if classification:
+        body["classification"] = classification
     if isinstance(channel, discord.Thread):
         body["parent_channel_id"] = str(channel.parent_id)
         body["thread_id"] = str(channel.id)
@@ -166,6 +180,7 @@ class WorkOSBridge:
     ):
         self.bot = bot
         self.settings = settings.workos
+        self.support = settings.support
         self.app_base = settings.workos_app_base
         self.control_channel = settings.knowledge_updates.channel
         self.client = client
@@ -181,6 +196,9 @@ class WorkOSBridge:
         self._unregistered_logged = False
         self._channels_due = 0.0  # when the known channels are next reported (0: at the first tick)
         self._channels_dirty_at: float | None = None  # last guild channel change not yet reported
+        self.categories = Categories()  # GET /discord/categories, refreshed with the channel map
+        self._queue: HandoffQueue | None = None  # handoffs that must not be lost (see queue)
+        self.handoff = None  # handoff.Handoff, set by FaqAnswerer: performs faq_request
 
     def _failed(self, what: str, error: WorkOSError) -> None:
         """Count and log a failed call. 403 not_registered (this bot has no Work OS bot record) repeats
@@ -237,6 +255,10 @@ class WorkOSBridge:
             for row in rows or []
             if isinstance(row, dict) and row.get("channel_id")
         }
+        try:
+            self.categories.load(await self.client.categories())
+        except WorkOSError as e:
+            self._failed("Category lists not refreshed", e)
 
     async def refresh_channels_if_due(self) -> None:
         if self.clock() >= self._next_refresh:
@@ -269,6 +291,98 @@ class WorkOSBridge:
         """
         row = self._channels.get(self.registered_channel_id(channel))
         return row if row and row.get("kind") == "doubts" else None
+
+    def is_handoff(self, channel) -> bool:
+        """True when Work OS owns the doubts of this channel (`role: handoff`; missing = intake)."""
+        row = self.doubt_channel(channel)
+        return bool(row) and row.get("role") == "handoff"
+
+    def classification(self, channel, question: str, suggestion: str = "") -> dict:
+        row = self.doubt_channel(channel) or {}
+        return build_classification(
+            question,
+            project_id=row.get("project_id"),
+            categories=self.categories,
+            support=self.support,
+            suggestion=suggestion,
+        )
+
+    # --- handoff channels: calls that must not be lost ---
+
+    @property
+    def queue(self) -> HandoffQueue | None:
+        """The retry queue, next to the ticket store (None without one)."""
+        if self._queue is None and getattr(self.tickets, "path", None) is not None:
+            self._queue = HandoffQueue(self.tickets.path.parent)
+        return self._queue
+
+    @staticmethod
+    def _transient(error: WorkOSError) -> bool:
+        return error.status is None or error.status >= 500
+
+    async def send_doubt(self, payload: dict) -> dict | None:
+        """POST /discord/doubts now; on a network error or 5xx keep it for retry (None)."""
+        return await self._send("doubt", payload)
+
+    async def send_faq_answer(self, body: dict, keep: bool = True) -> dict | None:
+        """POST /discord/faq-answers. `keep` queues it for retry on a network error or 5xx."""
+        return await self._send("faq_answer", body, keep)
+
+    def _call(self, kind: str):
+        return self.client.create_doubt if kind == "doubt" else self.client.faq_answer
+
+    async def _send(self, kind: str, payload: dict, keep: bool = True) -> dict | None:
+        try:
+            result = await self._call(kind)(payload)
+        except WorkOSError as e:
+            if keep and self._transient(e) and self.queue is not None:
+                await asyncio.to_thread(self.queue.put, kind, payload)
+                log.warning(
+                    "[WorkOS] %s for message %s queued for retry: %s",
+                    kind,
+                    payload.get("message_id"),
+                    e,
+                )
+            else:
+                self._failed(f"{kind} for message {payload.get('message_id')} not sent", e)
+            return None
+        if kind == "doubt":
+            self.metrics.add("gab_workos_doubts_reported_total")
+        return result if isinstance(result, dict) else {}
+
+    async def drain_queue(self) -> None:
+        if self.queue is None:
+            return
+        for item in await asyncio.to_thread(self.queue.due):
+            try:
+                await self._call(item.kind)(item.payload)
+            except WorkOSError as e:
+                if self._transient(e):
+                    await asyncio.to_thread(self.queue.retry, item)
+                    return  # Work OS is still unreachable: try the rest later
+                self._failed(f"Queued {item.kind} dropped", e)
+            await asyncio.to_thread(self.queue.done, item)
+
+    async def context(self, message, mentions_bot: bool) -> dict | None:
+        """GET /discord/doubts/context for a message in a thread or a reply; None when unknown."""
+        channel = message.channel
+        params = {
+            "channel_id": self.registered_channel_id(channel),
+            "message_id": str(message.id),
+            "author_discord_id": str(message.author.id),
+            "mentions_bot": "true" if mentions_bot else "false",
+        }
+        if isinstance(channel, discord.Thread):
+            params["thread_id"] = str(channel.id)
+        ref = getattr(message, "reference", None)
+        if ref is not None and getattr(ref, "message_id", None):
+            params["reply_to_message_id"] = str(ref.message_id)
+        try:
+            data = await self.client.doubt_context(params)
+        except WorkOSError as e:
+            self._failed(f"Doubt context for message {message.id} unknown; staying silent", e)
+            return None
+        return data if isinstance(data, dict) else None
 
     # --- doubts (POST /discord/doubts) ---
 
@@ -418,6 +532,7 @@ class WorkOSBridge:
             "card_update": self._card_update,
             "control_panel_post": self._control_panel_post,
             "staff_reply": self._staff_reply,
+            "faq_request": self._faq_request,
         }.get(item.get("action"))
         if handler is None:
             raise OutboxFailure(f"unsupported action {str(item.get('action'))[:40]!r}")
@@ -444,6 +559,11 @@ class WorkOSBridge:
                 await reply_to.reply(chunk, allowed_mentions=mentions)
             else:
                 await target.send(chunk, allowed_mentions=mentions)
+
+    async def _faq_request(self, p: dict) -> None:
+        if self.handoff is None:
+            raise OutboxFailure("FAQ answering is off")
+        await self.handoff.faq_request(p)
 
     async def _thread_message(self, p: dict) -> None:
         ids = _user_ids(p.get("mention_user_ids"))
@@ -556,7 +676,8 @@ class WorkOSBridge:
         self._channels_dirty_at = None
         self._channels_due = now + KNOWN_CHANNELS_EVERY
         try:
-            await self.client.known_channels(self.known_channels())
+            me = getattr(self.bot, "user", None)
+            await self.client.known_channels(self.known_channels(), getattr(me, "id", None))
         except WorkOSError as e:
             self._channels_due = now + self.settings.poll_seconds  # try again at a later tick
             self._failed("Known channels not reported", e)
@@ -569,6 +690,7 @@ class WorkOSBridge:
         try:
             await self.refresh_channels_if_due()
             await self.report_channels_if_due()
+            await self.drain_queue()
             if self.settings.outbox:
                 await self.poll_outbox()
         except Exception:

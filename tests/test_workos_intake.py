@@ -52,9 +52,12 @@ class FakeClient:
         self.events.append((doubt_id, kind, actor))
         self.details.append(detail)
 
-    async def known_channels(self, channels):
+    async def known_channels(self, channels, bot_user_id=None):
         self._maybe_fail("known_channels")
         self.known.append(channels)
+
+    async def categories(self):
+        return {"projects": []}
 
     async def channels(self):
         self._maybe_fail("channels")

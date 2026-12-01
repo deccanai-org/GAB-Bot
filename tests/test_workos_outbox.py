@@ -97,10 +97,13 @@ class Api:
             raise WorkOSError("ack failed")
         self.acks.append((delivered, failed))
 
-    async def known_channels(self, channels):
+    async def known_channels(self, channels, bot_user_id=None):
         if self.known_fails:
             raise self.known_fails.pop(0)
         self.known.append(channels)
+
+    async def categories(self):
+        return {"projects": []}
 
     async def channels(self):
         if isinstance(self.channel_rows, Exception):
