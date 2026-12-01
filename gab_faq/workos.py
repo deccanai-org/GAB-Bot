@@ -147,9 +147,30 @@ class WorkOSClient:
             body["detail"] = detail
         return await self._request("POST", f"/discord/doubts/{doubt_id}/events", body=body)
 
-    async def known_channels(self, channels: list[dict]) -> None:
+    async def known_channels(self, channels: list[dict], bot_user_id=None) -> None:
         """Replace the list of channels this bot can see (the Work OS channel picker reads it)."""
-        await self._request("PUT", "/discord/known-channels", body={"channels": channels})
+        body = {"channels": channels}
+        if bot_user_id:
+            body["bot_user_id"] = str(bot_user_id)
+        await self._request("PUT", "/discord/known-channels", body=body)
+
+    async def categories(self) -> dict:
+        return await self._request("GET", "/discord/categories")
+
+    async def doubt_context(self, params: dict) -> dict:
+        # No retries: it sits in front of every follow-up answer.
+        return await self._request("GET", "/discord/doubts/context", params=params, retries=0)
+
+    async def faq_answer(self, body: dict) -> dict:
+        return await self._request("POST", "/discord/faq-answers", body=body)
+
+    async def faq_feedback(self, body: dict) -> dict:
+        return await self._request("POST", "/discord/faq-answers/feedback", body=body)
+
+    async def classify_doubt(self, doubt_id: str, classification: dict) -> dict:
+        return await self._request(
+            "POST", f"/discord/doubts/{doubt_id}/classification", body=classification
+        )
 
     async def on_duty(self, channel_id: str, lane: str, timeout: float = TIMEOUT_SECONDS) -> dict:
         # No retries: this one sits on the staff-card path, so a slow Work OS must not stall it.
