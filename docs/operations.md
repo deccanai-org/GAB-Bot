@@ -194,6 +194,38 @@ outbox text come only from `mention_user_ids`; `@everyone`, `@here` and role men
 Metrics: `gab_workos_requests_failed_total`, `gab_workos_doubts_reported_total`,
 `gab_workos_outbox_delivered_total`, `gab_workos_outbox_failed_total`.
 
+### Channels handed to the Work OS app (`role: handoff`)
+
+Work OS decides this per channel (`GET /discord/channels` rows carry `role`; missing means `intake`).
+An admin switches a project to the Work OS app; this bot picks it up on its next channel refresh.
+In `intake` and unmapped channels the bot behaves as before, except that every doubt it reports
+carries a `classification` (category, confidence, topic, summary; categories from
+`GET /discord/categories`, refreshed with the channel map).
+
+In a `handoff` channel (`gab_faq/handoff.py`):
+
+- The bot still answers first. An answer is reported with `POST /discord/faq-answers` (`kind: first`)
+  before it is posted; it is not posted when Work OS answers `post: false` (it already took the
+  message in).
+- Anything it cannot resolve becomes a Work OS doubt and the bot posts nothing: `POST /discord/doubts`
+  with `handoff_reason` (`unanswered`, `not_enabled`, `ask_person`, `faq_limit`, `repeat`, `followup`,
+  `support_command`) and the classification. No staff cards, topic cards, reminders or "contact the
+  team" text. "Ask a person", `/throttle-request` and `/task-issue` confirm privately ("Sent to the
+  team", with the ticket id when Work OS returns one).
+- Messages in a doubt's thread or replies to it: the bot asks `GET /discord/doubts/context` first and
+  answers only when `gigi_may_answer` is true (untaken doubt, or a staff member mentioned the bot),
+  again report-before-post (`kind: followup` or `staff_request`). Answers to the asker carry a
+  "This solved it" button (`POST /discord/faq-answers/feedback`). Unanswered follow-ups stay silent.
+- "Ask Gigi" in Work OS arrives as the outbox action `faq_request`: answered in the doubt's thread
+  (report-before-post), or reported `outcome: handed_off` when there is no answer.
+- "+1" messages, bot and webhook authors, and messages with sensitive information
+  (`gab_faq/sensitive.py`, the Work OS contract rules) are ignored; the Work OS app removes and
+  reports sensitive messages, the bot never does.
+- Doubts and answer reports that fail on a network error or 5xx are kept in `workos_queue.sqlite3`
+  (output volume) and retried with backoff for 24 hours.
+
+Rollback is a channel switch in Work OS (`role` back to `intake`); nothing changes in this bot.
+
 ## Backups, restore, and retention
 
 ```sh
