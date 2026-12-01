@@ -36,6 +36,7 @@ COLORS = {
     "reminded": discord.Color.red(),
 }
 DISCORD_LIMIT = 2000
+REPLY_TEXT_LIMIT = 1000  # staff reply text sent to Work OS in the replied event
 # The reminder may tag the team (a role or people), but never @everyone / @here.
 REMINDER_MENTIONS = discord.AllowedMentions(everyone=False, roles=True, users=True)
 
@@ -340,8 +341,9 @@ class Followup:
                         self.tickets.status, card.channel_id, card.message_id, "answered"
                     )
                     continue
-                responder = await self._human_reply(card)
-                if responder is not None:
+                reply = await self._human_reply(card)
+                if reply is not None:
+                    responder = reply.author
                     await message.edit(
                         embed=with_status(
                             message, "answered", ("Answered", f"{responder} replied in Discord")
@@ -352,7 +354,15 @@ class Followup:
                         self.tickets.status, card.channel_id, card.message_id, "answered"
                     )
                     if self.workos:
-                        self.workos.event(ticket.workos_doubt_id, "replied", responder.id)
+                        self.workos.event(
+                            ticket.workos_doubt_id,
+                            "replied",
+                            responder.id,
+                            {
+                                "text": redact_secrets(reply.content or "")[:REPLY_TEXT_LIMIT],
+                                "from_asker": responder.id == card.asker_id,
+                            },
+                        )
                     self.metrics.add("gab_tickets_resolved_total")
                     continue
                 if ticket.status == "reminded" and card.status != "reminded":
@@ -463,7 +473,7 @@ class Followup:
         return channel
 
     async def _human_reply(self, card: Card):
-        """The author of the first human reply to the card's question, or None."""
+        """The first human reply message to the card's question, or None."""
 
         def counts(message):
             return not message.author.bot and message.author.id != card.asker_id
@@ -480,7 +490,7 @@ class Followup:
                     in_thread
                     or (message.reference and message.reference.message_id == card.message_id)
                 ):
-                    return message.author
+                    return message
                 await asyncio.to_thread(self.tickets.advance, key, message.id)
             return None
 

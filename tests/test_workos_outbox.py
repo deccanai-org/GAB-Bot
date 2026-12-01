@@ -81,6 +81,7 @@ class Api:
     def __init__(self, *batches, ack_fails=False, channels=None):
         self.batches, self.ack_fails, self.channel_rows = list(batches), ack_fails, channels
         self.polls, self.acks = [], []
+        self.known, self.known_fails = [], []
 
     async def outbox(self, after, limit=50):
         self.polls.append(after)
@@ -95,6 +96,11 @@ class Api:
         if self.ack_fails:
             raise WorkOSError("ack failed")
         self.acks.append((delivered, failed))
+
+    async def known_channels(self, channels):
+        if self.known_fails:
+            raise self.known_fails.pop(0)
+        self.known.append(channels)
 
     async def channels(self):
         if isinstance(self.channel_rows, Exception):
@@ -183,6 +189,53 @@ def test_thread_message_without_a_thread_replies_to_the_message(tmp_path):
     )
     poll(bridge_for(tmp_path, api, Bot([channel])))
     assert question.replies[0][0] == "hi" and channel.sent == []
+
+
+def test_staff_reply_posts_name_text_and_footer_without_any_mentions(tmp_path):
+    thread = Channel(55)
+    api = Api(
+        batch(
+            item(
+                1,
+                "staff_reply",
+                {
+                    "channel_id": "11",
+                    "thread_id": "55",
+                    "message_id": "1",
+                    "text": "Friday @everyone <@7> <@&5>",
+                    "author_name": "**Priya** <@7>",
+                    "event_id": "e1",
+                },
+            )
+        )
+    )
+    poll(bridge_for(tmp_path, api, Bot([thread])))
+    ((text, kwargs),) = thread.sent
+    assert text == "**Priya @someone**\nFriday\n-# Sent from WorkOS"
+    mentions = kwargs["allowed_mentions"]
+    assert mentions.everyone is False and mentions.roles is False and mentions.users is False
+    assert api.acks == [([1], [])]
+
+
+def test_staff_reply_without_a_thread_replies_to_the_message(tmp_path):
+    question = Message(900)
+    channel = Channel(11, messages=[question])
+    payload = {"channel_id": "11", "thread_id": None, "message_id": "900", "text": "hi"}
+    api = Api(batch(item(1, "staff_reply", {**payload, "author_name": "Priya"})))
+    poll(bridge_for(tmp_path, api, Bot([channel])))
+    assert question.replies[0][0] == "**Priya**\nhi\n-# Sent from WorkOS" and channel.sent == []
+
+
+def test_staff_reply_failures_are_acked_as_failed(tmp_path):
+    api = Api(
+        batch(
+            item(1, "staff_reply", {"channel_id": "11", "thread_id": "55", "text": "x"}),
+            item(2, "staff_reply", {"channel_id": "11", "thread_id": "404", "text": "x"}),
+        )
+    )
+    poll(bridge_for(tmp_path, api, Bot([Channel(55)])))
+    ((delivered, failed),) = api.acks
+    assert delivered == [1] and failed == [{"id": 2, "error": "Discord target not found"}]
 
 
 def test_dm_is_sent_with_links_and_a_closed_dm_is_reported_as_failed(tmp_path):
@@ -423,3 +476,107 @@ def test_not_registered_is_a_single_warning_and_never_a_crash(tmp_path, caplog):
     run(bridge.tick())
     assert bridge.live is False and api.acks == []
     assert caplog.text.count("not registered in Work OS") == 1
+
+
+# --- known channels (PUT /discord/known-channels) ---
+
+
+class FakeText:
+    def __init__(self, id, name, category=None, visible=True):
+        self.id, self.name, self.visible = id, name, visible
+        self.category = SimpleNamespace(name=category) if category else None
+
+    def permissions_for(self, me):
+        return SimpleNamespace(view_channel=self.visible)
+
+
+class FakeForum(FakeText):
+    pass
+
+
+def known_bridge(tmp_path, api, monkeypatch, *channels):
+    monkeypatch.setattr(discord, "TextChannel", FakeText)
+    monkeypatch.setattr(discord, "ForumChannel", FakeForum)
+    voice = SimpleNamespace(id=9, name="vc")
+    guild = SimpleNamespace(me=object(), channels=[*channels, voice])
+    clock = Clock()
+    clock.now = 1000.0
+    return bridge_for(tmp_path, api, Bot(guilds=[guild]), clock=clock), clock
+
+
+def test_known_channels_list_visible_text_and_forum_channels_only(tmp_path, monkeypatch):
+    api = Api()
+    bridge, _ = known_bridge(
+        tmp_path,
+        api,
+        monkeypatch,
+        FakeText(1, "doubts", "Support"),
+        FakeForum(2, "help"),
+        FakeText(3, "secret", visible=False),
+    )
+    run(bridge.report_channels_if_due())
+    assert api.known == [
+        [
+            {"id": "1", "name": "doubts", "kind": "text", "parent": "Support"},
+            {"id": "2", "name": "help", "kind": "forum", "parent": None},
+        ]
+    ]
+
+
+def test_known_channels_are_capped_at_500(tmp_path, monkeypatch):
+    api = Api()
+    bridge, _ = known_bridge(
+        tmp_path, api, monkeypatch, *[FakeText(i, f"c{i}") for i in range(600)]
+    )
+    run(bridge.report_channels_if_due())
+    assert len(api.known[0]) == 500
+
+
+def test_known_channels_go_out_on_start_then_every_30_minutes(tmp_path, monkeypatch):
+    api = Api()
+    bridge, clock = known_bridge(tmp_path, api, monkeypatch, FakeText(1, "a"))
+    run(bridge.report_channels_if_due())
+    clock.now += 29 * 60
+    run(bridge.report_channels_if_due())
+    assert len(api.known) == 1
+    clock.now += 61
+    run(bridge.report_channels_if_due())
+    assert len(api.known) == 2
+
+
+def test_channel_changes_are_debounced_into_one_report(tmp_path, monkeypatch):
+    api = Api()
+    bridge, clock = known_bridge(tmp_path, api, monkeypatch, FakeText(1, "a"))
+    run(bridge.report_channels_if_due())
+    for _ in range(3):  # a burst: create, update, update
+        clock.now += 2
+        bridge.channels_changed(object())
+    run(bridge.report_channels_if_due())
+    assert len(api.known) == 1  # still inside the debounce window
+    clock.now += 10
+    run(bridge.report_channels_if_due())
+    run(bridge.report_channels_if_due())
+    assert len(api.known) == 2
+
+
+def test_a_failed_known_channels_report_is_retried_and_never_raises(tmp_path, monkeypatch):
+    api = Api()
+    api.known_fails = [WorkOSError("down", 503)]
+    bridge, clock = known_bridge(tmp_path, api, monkeypatch, FakeText(1, "a"))
+    run(bridge.report_channels_if_due())
+    assert api.known == []
+    clock.now += bridge.settings.poll_seconds
+    run(bridge.report_channels_if_due())
+    assert len(api.known) == 1
+
+
+def test_listeners_for_channel_create_delete_and_update_are_registered(tmp_path):
+    bot = Bot()
+    seen = []
+    bot.add_listener = lambda func, name: seen.append(name)
+    run(bridge_for(tmp_path, Api(), bot).start())
+    assert sorted(seen) == [
+        "on_guild_channel_create",
+        "on_guild_channel_delete",
+        "on_guild_channel_update",
+    ]

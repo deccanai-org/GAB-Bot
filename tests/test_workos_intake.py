@@ -31,6 +31,7 @@ class FakeClient:
         self.fail, self.people, self.doubt_id = set(fail), people, doubt_id
         self.reasons = reasons or {}
         self.doubts, self.events, self.duty_calls = [], [], []
+        self.details, self.known = [], []
 
     def _maybe_fail(self, name):
         if name in self.fail:
@@ -46,9 +47,14 @@ class FakeClient:
         self.duty_calls.append((channel_id, lane))
         return {"people": self.people if self.people is not None else []}
 
-    async def post_event(self, doubt_id, kind, actor):
+    async def post_event(self, doubt_id, kind, actor, detail=None):
         self._maybe_fail("post_event")
         self.events.append((doubt_id, kind, actor))
+        self.details.append(detail)
+
+    async def known_channels(self, channels):
+        self._maybe_fail("known_channels")
+        self.known.append(channels)
 
     async def channels(self):
         self._maybe_fail("channels")

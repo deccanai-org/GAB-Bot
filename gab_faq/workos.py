@@ -139,12 +139,17 @@ class WorkOSClient:
     async def create_doubt(self, payload: dict) -> dict:
         return await self._request("POST", "/discord/doubts", body=payload)
 
-    async def post_event(self, doubt_id: str, kind: str, actor_discord_id: str) -> dict | None:
-        return await self._request(
-            "POST",
-            f"/discord/doubts/{doubt_id}/events",
-            body={"kind": kind, "actor_discord_id": str(actor_discord_id)},
-        )
+    async def post_event(
+        self, doubt_id: str, kind: str, actor_discord_id: str, detail: dict | None = None
+    ) -> dict | None:
+        body = {"kind": kind, "actor_discord_id": str(actor_discord_id)}
+        if detail:
+            body["detail"] = detail
+        return await self._request("POST", f"/discord/doubts/{doubt_id}/events", body=body)
+
+    async def known_channels(self, channels: list[dict]) -> None:
+        """Replace the list of channels this bot can see (the Work OS channel picker reads it)."""
+        await self._request("PUT", "/discord/known-channels", body={"channels": channels})
 
     async def on_duty(self, channel_id: str, lane: str, timeout: float = TIMEOUT_SECONDS) -> dict:
         # No retries: this one sits on the staff-card path, so a slow Work OS must not stall it.

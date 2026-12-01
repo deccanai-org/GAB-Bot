@@ -38,6 +38,12 @@ CURSOR_KEY = "workos:outbox"  # in the ticket store's cursors table
 OUTBOX_LIMIT = 50
 DISCORD_LIMIT = 2000
 CARD_FIELD = "Work OS"  # the embed field card_update writes
+KNOWN_CHANNELS_MAX = 500
+KNOWN_CHANNELS_EVERY = 30 * 60  # seconds between reports of the channels this bot can see
+KNOWN_CHANNELS_DEBOUNCE = (
+    10.0  # a burst of channel changes is reported once, this long after the last
+)
+SENT_FROM = "-# Sent from WorkOS"  # Discord subtext: a small line
 MASS_RE = re.compile(r"@(?:everyone|here)\b", re.IGNORECASE)
 ROLE_RE = re.compile(r"<@&\d+>")
 USER_RE = re.compile(r"<@!?(\d+)>")
@@ -69,6 +75,13 @@ def outbox_mentions(user_ids: list[str]) -> discord.AllowedMentions:
         users=[discord.Object(id=int(i)) for i in user_ids] or False,
         replied_user=False,
     )
+
+
+def staff_reply_text(author_name, text: str) -> str:
+    """A reply typed in Work OS as posted in Discord: the staff name in bold, the text (no mentions
+    survive), then a small "Sent from WorkOS" line."""
+    name = re.sub(r"[*_`~|>\s]+", " ", scrub_mentions(str(author_name or ""))).strip()[:80]
+    return f"**{name or 'Staff'}**\n{outbox_text(text, [])}\n{SENT_FROM}"
 
 
 def _label(value) -> str:
@@ -166,6 +179,8 @@ class WorkOSBridge:
         self._last_ok = float("-inf")  # when the outbox was last polled successfully
         self._done: OrderedDict = OrderedDict()  # outbox ids already performed (ack may be retried)
         self._unregistered_logged = False
+        self._channels_due = 0.0  # when the known channels are next reported (0: at the first tick)
+        self._channels_dirty_at: float | None = None  # last guild channel change not yet reported
 
     def _failed(self, what: str, error: WorkOSError) -> None:
         """Count and log a failed call. 403 not_registered (this bot has no Work OS bot record) repeats
@@ -323,19 +338,21 @@ class WorkOSBridge:
 
     # --- events (POST /discord/doubts/{id}/events) ---
 
-    async def send_event(self, doubt_id: str, kind: str, actor_id) -> bool:
+    async def send_event(
+        self, doubt_id: str, kind: str, actor_id, detail: dict | None = None
+    ) -> bool:
         try:
-            await self.client.post_event(doubt_id, kind, str(actor_id))
+            await self.client.post_event(doubt_id, kind, str(actor_id), detail)
         except WorkOSError as e:
             self.metrics.add("gab_workos_requests_failed_total")
             log.warning("[WorkOS] Event %s on doubt %s not sent: %s", kind, doubt_id, e)
             return False
         return True
 
-    def event(self, doubt_id: str | None, kind: str, actor_id) -> None:
+    def event(self, doubt_id: str | None, kind: str, actor_id, detail: dict | None = None) -> None:
         """Send an event in the background; nothing happens for a card Work OS doesn't know."""
         if doubt_id:
-            self.spawn(self.send_event(doubt_id, kind, actor_id))
+            self.spawn(self.send_event(doubt_id, kind, actor_id, detail))
 
     # --- outbox (GET /discord/outbox, POST /discord/outbox/ack) ---
 
@@ -400,6 +417,7 @@ class WorkOSBridge:
             "dm": self._dm,
             "card_update": self._card_update,
             "control_panel_post": self._control_panel_post,
+            "staff_reply": self._staff_reply,
         }.get(item.get("action"))
         if handler is None:
             raise OutboxFailure(f"unsupported action {str(item.get('action'))[:40]!r}")
@@ -429,7 +447,15 @@ class WorkOSBridge:
 
     async def _thread_message(self, p: dict) -> None:
         ids = _user_ids(p.get("mention_user_ids"))
-        text, mentions = outbox_text(p["text"], ids), outbox_mentions(ids)
+        await self._post_in_doubt(p, outbox_text(p["text"], ids), outbox_mentions(ids))
+
+    async def _staff_reply(self, p: dict) -> None:
+        # The bot's own post is a bot message: the reply scan and on_message both skip bot authors,
+        # so it never comes back to Work OS as a replied event.
+        text = staff_reply_text(p.get("author_name"), p["text"])
+        await self._post_in_doubt(p, text, outbox_mentions([]))
+
+    async def _post_in_doubt(self, p: dict, text: str, mentions) -> None:
         if p.get("thread_id"):
             await self._send(await self._channel(p["thread_id"]), text, mentions)
             return
@@ -486,6 +512,55 @@ class WorkOSBridge:
             raise OutboxFailure("control panel channel not found")
         await self._send(channel, outbox_text(p["text"], []), outbox_mentions([]))
 
+    # --- known channels (PUT /discord/known-channels) ---
+
+    def known_channels(self) -> list[dict]:
+        """Text and forum channels this bot can see, for the Work OS channel picker. `parent` is the
+        category name. Capped at the contract's 500."""
+        rows = []
+        for guild in getattr(self.bot, "guilds", []):
+            me = getattr(guild, "me", None)
+            for channel in getattr(guild, "channels", []):
+                kind = (
+                    "forum"
+                    if isinstance(channel, discord.ForumChannel)
+                    else "text"
+                    if isinstance(channel, discord.TextChannel)
+                    else None
+                )
+                if kind is None or (me and not channel.permissions_for(me).view_channel):
+                    continue
+                category = getattr(channel, "category", None)
+                rows.append(
+                    {
+                        "id": str(channel.id),
+                        "name": str(channel.name)[:100],
+                        "kind": kind,
+                        "parent": str(category.name)[:100] if category else None,
+                    }
+                )
+        return rows[:KNOWN_CHANNELS_MAX]
+
+    def channels_changed(self, *_) -> None:
+        """A guild channel was created, deleted or changed: report soon (see KNOWN_CHANNELS_DEBOUNCE)."""
+        self._channels_dirty_at = self.clock()
+
+    async def report_channels_if_due(self) -> None:
+        now = self.clock()
+        changed = (
+            self._channels_dirty_at is not None
+            and now - self._channels_dirty_at >= KNOWN_CHANNELS_DEBOUNCE
+        )
+        if not (changed or now >= self._channels_due):
+            return
+        self._channels_dirty_at = None
+        self._channels_due = now + KNOWN_CHANNELS_EVERY
+        try:
+            await self.client.known_channels(self.known_channels())
+        except WorkOSError as e:
+            self._channels_due = now + self.settings.poll_seconds  # try again at a later tick
+            self._failed("Known channels not reported", e)
+
     # --- lifecycle ---
 
     async def tick(self) -> None:
@@ -493,6 +568,7 @@ class WorkOSBridge:
             await self.bot.wait_until_ready()
         try:
             await self.refresh_channels_if_due()
+            await self.report_channels_if_due()
             if self.settings.outbox:
                 await self.poll_outbox()
         except Exception:
@@ -502,6 +578,9 @@ class WorkOSBridge:
         if self._loop is None:
             self._loop = tasks.loop(seconds=self.settings.poll_seconds)(self.tick)
             self._loop.start()
+            for event in ("channel_create", "channel_delete", "channel_update"):
+                if hasattr(self.bot, "add_listener"):
+                    self.bot.add_listener(self.channels_changed, f"on_guild_{event}")
         log.info(
             "[WorkOS] Integration ON (%s): doubts %s, on-duty %s, outbox %s every %ds",
             self.client.api_base,

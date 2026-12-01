@@ -162,9 +162,45 @@ def test_human_reply_posts_replied_once_with_the_responders_id(tmp_path):
 
     asyncio.run(scenario())
     assert client.events == [("d-9", "replied", "7")]
+    assert client.details == [{"text": "the deadline is Friday", "from_asker": False}]
     card = unanswered.messages[0]
     assert read_card(card).status == "answered"
     assert [c.label for c in card.edits[-1]["view"].children][-1] == "Open in Work OS"
+
+
+def test_replied_text_is_capped_and_redacted(tmp_path):
+    question = f.FakeMessage(100, f.ASKER, "q")
+    long = f.FakeMessage(
+        101,
+        f.STAFF,
+        "x" * 1500 + " sk-abcdefghijklmnopqrstuvwxyz123456",
+        reference=SimpleNamespace(message_id=100),
+    )
+    followup, _, client = setup(
+        tmp_path, [f.card(11, 100, 90)], f.FakeChannel(11, "support", [question, long])
+    )
+
+    async def scenario():
+        await followup.check_once()
+        await settle(followup.workos)
+
+    asyncio.run(scenario())
+    assert client.details == [{"text": "x" * 1000, "from_asker": False}]
+
+
+def test_the_bots_own_staff_reply_post_is_never_reported_as_replied(tmp_path):
+    question = f.FakeMessage(100, f.ASKER, "q")
+    own = f.FakeMessage(
+        101,
+        f.Person(999, "gigi", bot=True),
+        "**priya**\nFriday\n-# Sent from WorkOS",
+        reference=SimpleNamespace(message_id=100),
+    )
+    followup, _, client = setup(
+        tmp_path, [f.card(11, 100, 5)], f.FakeChannel(11, "support", [question, own])
+    )
+    asyncio.run(followup.check_once())
+    assert client.events == []
 
 
 def test_asker_replies_alone_send_no_event(tmp_path):
