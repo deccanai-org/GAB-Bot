@@ -230,8 +230,9 @@ def unsign(key: str, purpose: str, token: str | None) -> dict | None:
     return data if isinstance(data, dict) and data.get("exp", 0) > _now() else None
 
 
-def session_token(oauth: OAuthConfig, sub: str, name: str, email: str) -> str:
-    person = {"sub": sub, "name": name, "email": email}
+def session_token(oauth: OAuthConfig, sub: str, name: str, email: str, version: int = 0) -> str:
+    # `v` is the person's server-side session version: signing out bumps it (contract errata E3).
+    person = {"sub": sub, "name": name, "email": email, "v": version}
     return sign(oauth.signing_key, SESSION_COOKIE, person, SESSION_SECONDS)
 
 
@@ -246,6 +247,15 @@ def current_person(request: web.Request) -> dict | None:
     return person if ok and person["sub"] and person["email"] else None
 
 
+async def signed_in(request: web.Request) -> dict | None:
+    """The person of a valid session cookie that was issued after their last sign-out."""
+    person = current_person(request)
+    if person is None:
+        return None
+    current = await asyncio.to_thread(request.app[STORE].session_version, person["sub"])
+    return person if person.get("v", 0) == current else None
+
+
 @web.middleware
 async def security(request: web.Request, handler):
     config = request.app[CONFIG]
@@ -258,7 +268,7 @@ async def security(request: web.Request, handler):
         return web.Response(status=429, text="Too many failed sign-ins. Wait a minute.")
     try:
         if request.path[len(config["prefix"]) :] not in PUBLIC_PATHS:
-            person = current_person(request)
+            person = await signed_in(request)
             if person is None:
                 raise web.HTTPSeeOther(link(request, "/login"))
             request["user"] = person_label(person)
@@ -396,7 +406,8 @@ async def callback(request: web.Request) -> web.Response:
     email = one_line(info.get("email"), 200)
     if not email:
         return sign_in_failed(request, "Work OS sent no email address for you.")
-    token = session_token(oauth, info["sub"], one_line(info.get("name"), 100), email)
+    version = await asyncio.to_thread(request.app[STORE].session_version, info["sub"])
+    token = session_token(oauth, info["sub"], one_line(info.get("name"), 100), email, version)
     response = web.HTTPSeeOther(link(request, "/"))
     response.del_cookie(FLOW_COOKIE, path=_flow_path(request))
     response.set_cookie(
@@ -409,6 +420,10 @@ async def callback(request: web.Request) -> web.Response:
 
 
 async def logout(request: web.Request) -> web.Response:
+    person = current_person(request)
+    if person is not None:
+        # Ends every session of this person, including copies of the cookie (sign out everywhere).
+        await asyncio.to_thread(request.app[STORE].end_sessions, person["sub"])
     response = web.HTTPSeeOther(link(request, "/login"))
     response.del_cookie(SESSION_COOKIE, path=request.app[CONFIG]["prefix"] or "/")
     return response

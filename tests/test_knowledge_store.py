@@ -562,3 +562,11 @@ def test_uploaded_pdfs_are_listed_without_their_bytes(store):
     first = next(r for r in rows if r["filename"] == "First Guide.pdf")
     assert first["size"] == len(b"%PDF-1.4 first") and first["uploaded_by"] == "Priya (discord:1)"
     assert "data" not in first and len(first["sha256"]) == 64
+
+
+def test_admin_session_versions_start_at_zero_and_go_up_on_sign_out(store):
+    assert store.session_version("u-1") == 0
+    store.end_sessions("u-1")
+    store.end_sessions("u-1")
+    assert store.session_version("u-1") == 2 and store.session_version("u-2") == 0
+    assert store.revision() == 0  # the bot's knowledge revision is untouched

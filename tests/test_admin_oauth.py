@@ -256,6 +256,24 @@ def test_logout_clears_the_cookie_and_returns_to_the_login(tmp_path):
     run_admin(tmp_path, scenario)
 
 
+def test_a_copied_cookie_stops_working_after_sign_out(tmp_path):
+    async def scenario(admin):
+        first = session_of(await admin.sign_in()).value
+        other = session_of(await admin.sign_in()).value  # e.g. a second browser
+        cookie = {"Cookie": f"{admin_app.SESSION_COOKIE}={first}"}
+        assert (await admin.get("/", cookie)).status == 200
+        await admin.get("/logout", cookie)
+        for token in (first, other):  # sign-out ends every session of this person
+            page = await admin.get("/", {"Cookie": f"{admin_app.SESSION_COOKIE}={token}"})
+            assert page.status == 303 and page.headers["Location"] == "/login"
+        again = session_of(await admin.sign_in()).value
+        page = await admin.get("/", {"Cookie": f"{admin_app.SESSION_COOKIE}={again}"})
+        assert page.status == 200
+        assert admin.store.session_version("u-1") == 1
+
+    run_admin(tmp_path, scenario)
+
+
 def test_the_audit_log_records_the_person_not_a_shared_name(tmp_path):
     async def scenario(admin):
         admin.store.create_draft("a.md", "---\ntitle: A\n---\nA1. Q?\nAnswer.\n", "import")
