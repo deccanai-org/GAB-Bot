@@ -227,12 +227,23 @@ class FaqAnswerer:
             return True
 
         role = platform.role_for_channel(*own, *parent)
+        try:
+            answer = await self._answer(message, question, role)
+        except Busy as error:
+            await message.reply(str(error), allowed_mentions=allowed_mentions())
+            return False
+        return await self._deliver(message, question, role, answer)
+
+    async def _answer(self, message, question: str, role: str, repeats: bool = True) -> Answer:
+        """The answer to `question` (repeat limit, then the engine). Raises Busy when the asker hit
+        the per-user limit or the bot is full; model errors and timeouts become escalations."""
+        channel = message.channel
         # The same person asking the same question again and again: answered the first times,
         # then flagged once to the team instead of answered (repeats.py).
         answer = None
         repeat = (
             None
-            if is_small_talk(question)
+            if is_small_talk(question) or not repeats
             else self.repeats.reply(self.repeats.record(str(message.author.id), question))
         )
         if repeat is not None:
@@ -259,9 +270,8 @@ class FaqAnswerer:
                         user=str(message.author.id),
                         conversation=f"{channel.id}:{message.author.id}",
                     )
-                except Busy as error:
-                    await message.reply(str(error), allowed_mentions=allowed_mentions())
-                    return False
+                except Busy:
+                    raise
                 except TimeoutError:
                     answer = Answer(
                         "I couldn't finish the FAQ lookup in time. A team member can help.",
@@ -281,6 +291,11 @@ class FaqAnswerer:
                         escalation_reason="answering failed unexpectedly",
                     )
         self._ensure_route(answer, question)
+        return answer
+
+    async def _deliver(self, message, question: str, role: str, answer: Answer) -> bool:
+        channel = message.channel
+        platform = self.settings.discord
         question = redact_secrets(question)
         delivery_failed = answer.needs_escalation and not await self._post_unanswered(
             message, question, role, answer
