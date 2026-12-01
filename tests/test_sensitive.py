@@ -7,13 +7,7 @@ from gab_faq.sensitive import is_sensitive, luhn, sensitive_kinds, verhoeff
 VECTORS = [
     ("my card 4111 1111 1111 1111 exp 12/29", ["card_number"]),
     ("4111 1111 1111 1112", []),
-    pytest.param(
-        "aadhaar 2345 6789 0124",
-        ["aadhaar"],
-        # Contract defect: 23456789012's Verhoeff check digit is 7, so this vector fails the
-        # contract's own rule. Kept verbatim; the corrected number is tested below.
-        marks=pytest.mark.xfail(strict=True, reason="vector fails Verhoeff (check digit is 7)"),
-    ),
+    ("aadhaar 2345 6789 0124", ["aadhaar"]),
     ("234567890125", []),
     ("my account number is 50100234567890", ["bank_account"]),
     ("task 50100234567890 failed", []),
@@ -35,12 +29,8 @@ def test_contract_vectors(text, kinds):
 
 def test_checksums():
     assert luhn("4111111111111111") and not luhn("4111111111111112")
-    assert verhoeff("234567890127") and verhoeff("2363")
-    assert not verhoeff("234567890124") and not verhoeff("234567890125")
-
-
-def test_valid_aadhaar():
-    assert sensitive_kinds("aadhaar 2345 6789 0127") == ["aadhaar"]
+    assert verhoeff("234567890124") and verhoeff("2363")
+    assert not verhoeff("234567890125") and not verhoeff("2364")
 
 
 def test_discord_markup_is_removed_first():
