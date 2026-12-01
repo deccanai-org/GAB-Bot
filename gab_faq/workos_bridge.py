@@ -321,17 +321,18 @@ class WorkOSBridge:
         return error.status is None or error.status >= 500
 
     async def send_doubt(self, payload: dict) -> dict | None:
-        """POST /discord/doubts now; on a network error or 5xx keep it for retry (None)."""
-        return await self._send("doubt", payload)
+        """POST /discord/doubts now. A network error or 5xx queues it for retry ({"queued": True});
+        None when Work OS refused it."""
+        return await self._deliver_call("doubt", payload)
 
     async def send_faq_answer(self, body: dict, keep: bool = True) -> dict | None:
         """POST /discord/faq-answers. `keep` queues it for retry on a network error or 5xx."""
-        return await self._send("faq_answer", body, keep)
+        return await self._deliver_call("faq_answer", body, keep)
 
     def _call(self, kind: str):
         return self.client.create_doubt if kind == "doubt" else self.client.faq_answer
 
-    async def _send(self, kind: str, payload: dict, keep: bool = True) -> dict | None:
+    async def _deliver_call(self, kind: str, payload: dict, keep: bool = True) -> dict | None:
         try:
             result = await self._call(kind)(payload)
         except WorkOSError as e:
@@ -343,6 +344,7 @@ class WorkOSBridge:
                     payload.get("message_id"),
                     e,
                 )
+                return {"queued": True}
             else:
                 self._failed(f"{kind} for message {payload.get('message_id')} not sent", e)
             return None

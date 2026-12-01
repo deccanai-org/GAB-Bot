@@ -587,7 +587,10 @@ class Followup:
                 )
                 return
             delivered = await self.answerer.escalate(
-                question, reply.content, reason="the asker said the FAQ answer didn't help"
+                question,
+                reply.content,
+                reason="the asker said the FAQ answer didn't help",
+                answer_message_id=reply.id,
             )
             if not delivered:
                 await interaction.followup.send(
@@ -604,6 +607,10 @@ class Followup:
                 log.warning(
                     "[FAQ] Question %s delivered, but could not update its button", question.id
                 )
+            handoff = self.workos is not None and self.workos.is_handoff(question.channel)
             await interaction.followup.send(
-                "Thanks, I've passed your question to the team.", ephemeral=True
+                "Sent to the team. They'll reply here."
+                if handoff
+                else "Thanks, I've passed your question to the team.",
+                ephemeral=True,
             )

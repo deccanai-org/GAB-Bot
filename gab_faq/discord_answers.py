@@ -23,6 +23,7 @@ from .discord_common import readable_channels as readable_channels
 from .discord_common import strip_mentions as strip_mentions
 from .engine import build_engine, describe
 from .followup import Followup, card_footer
+from .handoff import Handoff
 from .knowledge import build_knowledge
 from .knowledge_updates import build_knowledge_updates
 from .model_limits import answer_as_user
@@ -151,6 +152,10 @@ class FaqAnswerer:
             bot, settings, self.followup.tickets, getattr(bot, "metrics", None)
         )
         self.followup.workos = self.workos
+        # Channels Work OS marked `role: handoff` (handoff.py).
+        self.handoff = Handoff(self)
+        if self.workos:
+            self.workos.handoff = self.handoff
         # The PM's private upload channel (None unless switched on in config.yaml).
         self.updates = build_knowledge_updates(bot, settings)
         self.repeats = RepeatTracker(settings.repeat_limit)
@@ -170,6 +175,8 @@ class FaqAnswerer:
     async def start(self) -> None:
         """Called during application setup."""
         await self.followup.start()
+        if self.workos:
+            self.handoff.start()
         if self.updates:
             await self.updates.start()
 
@@ -178,7 +185,9 @@ class FaqAnswerer:
         problem here must not stop the rest of the bot."""
         # Collect staff-only topics (throttle, payment, reset...) into the tracker channel, whether
         # or not the bot is asked. Never raises.
-        await self.topics.observe(message)
+        # Not in channels handed to the Work OS app: it owns their topics.
+        if not (self.workos and self.workos.is_handoff(message.channel)):
+            await self.topics.observe(message)
         try:
             # Everything said in the staff updates channel belongs to it, never to the FAQ.
             if self.updates and await self.updates.handle(message):
@@ -196,6 +205,8 @@ class FaqAnswerer:
         own, parent = channel_keys(channel)
         platform = self.settings.discord
         mapped = self.workos.doubt_channel(channel) if self.workos else None
+        if mapped and mapped.get("role") == "handoff":
+            return await self.handoff.handle(message, mapped)
         if mapped and not mapped.get("faq_enabled", False):
             # A thread starter is the question; later replies belong to the existing doubt.
             if is_thread and message.id != channel.id:
@@ -441,10 +452,16 @@ class FaqAnswerer:
         return find_text_channel(guild, self.settings.discord.unanswered_channel)
 
     async def escalate(
-        self, question_message: discord.Message, bot_reply: str, reason: str
+        self,
+        question_message: discord.Message,
+        bot_reply: str,
+        reason: str,
+        answer_message_id=None,
     ) -> bool:
         """Hand a question the bot already replied to over to the team (the asker clicked
         "Didn't help? Ask a person")."""
+        if self.workos and self.workos.is_handoff(question_message.channel):
+            return await self.handoff.ask_person(question_message, bot_reply, answer_message_id)
         own, parent = channel_keys(question_message.channel)
         role = self.settings.discord.role_for_channel(*own, *parent)
         question = redact_secrets(
@@ -541,6 +558,9 @@ class FaqAnswerer:
                         content=question,
                         ai_attempt="" if answer.via == "staff_only" else answer.text,
                         lane=answer.route,
+                        classification=workos.classification(
+                            message.channel, question, answer.suggested_route
+                        ),
                         source="gigi_card",
                         raised_at=message.created_at,
                         card=posted,
