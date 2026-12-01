@@ -36,3 +36,17 @@ def test_checksums():
 def test_discord_markup_is_removed_first():
     assert not is_sensitive("<@123456789012345678> hello")
     assert sensitive_kinds("<@999> OTP is 482913") == ["otp"]
+
+
+@pytest.mark.parametrize(
+    ("text", "kinds"),
+    [
+        ("spin is fine", []),
+        ("my opinion is that v4 is better", []),
+        ("pin is 4321", ["password"]),
+        ("PWD: hunter22", ["password"]),
+        ("otp: abcd", ["otp"]),
+    ],
+)
+def test_password_matches_whole_words_only(text, kinds):
+    assert sensitive_kinds(text) == kinds

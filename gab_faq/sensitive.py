@@ -21,13 +21,14 @@ PATTERNS = {
     "ifsc": re.compile(r"\b[A-Za-z]{4}0[A-Za-z0-9]{6}\b"),
     "upi": re.compile(r"\b[A-Za-z0-9._-]{2,256}@[A-Za-z]{2,64}\b(?!\.)"),
     "pan": re.compile(r"\b[A-Za-z]{3}[PCHFATBLJGpchfatbljg][A-Za-z]\d{4}[A-Za-z]\b"),
-    "password": re.compile(
-        r"(password|passwd|pwd|passcode|pass code|pin)\s*(is|:|=|-)\s*\S+", re.IGNORECASE
-    ),
     "otp": re.compile(
         r"\b(otp|one[- ]time (pass)?code|verification code)\b[^0-9]{0,20}\d{4,8}\b", re.IGNORECASE
     ),
 }
+# Contract errata E2: whole words. A match on "otp" is reported as the otp kind.
+PASSWORD_RE = re.compile(
+    r"\b(password|passwd|pwd|passcode|pass code|pin|otp)\b\s*(is|:|=|-)\s*\S+", re.IGNORECASE
+)
 CONTEXT_WINDOW = 40
 
 # Verhoeff tables (multiplication, permutation).
@@ -103,7 +104,14 @@ def sensitive_kinds(text: str | None) -> list[str]:
         if ACCOUNT_CONTEXT_RE.search(around):
             kinds.append("bank_account")
             break
-    kinds += [kind for kind, pattern in PATTERNS.items() if pattern.search(text)]
+    for kind, pattern in PATTERNS.items():
+        if kind == "otp":
+            for m in PASSWORD_RE.finditer(text):
+                found = "otp" if m.group(1).lower() == "otp" else "password"
+                if found not in kinds:
+                    kinds.append(found)
+        if pattern.search(text) and kind not in kinds:
+            kinds.append(kind)
     return kinds
 
 
