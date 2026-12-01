@@ -88,11 +88,15 @@ def test_sensitive_question_is_silent_and_acked(tmp_path):
     assert env.client.acks == [([1], [])]
 
 
-def test_work_os_refusing_the_report_fails_the_row(tmp_path):
-    env, thread = run_request(
-        tmp_path, Answer("Use v4.", "answered", ["A1"]), **{"question": "v3 or v4?"}
+def test_work_os_down_fails_the_row_so_it_comes_back(tmp_path):
+    item = {"id": 1, "action": "faq_request", "payload": PAYLOAD}
+    env = setup(
+        tmp_path,
+        Answer("Use v4.", "answered", ["A1"]),
+        client=OutboxClient(item, down={"faq_answer"}),
     )
-    env.client.down.add("faq_answer")
+    thread = Thread(env.client.calls)
+    env.answerer.bot.get_channel = lambda i: thread if i == 55 else None
     asyncio.run(env.bridge.poll_outbox())
-    delivered, failed = env.client.acks[-1]
-    assert delivered == [1]  # the first poll performed it; the repeat only re-acks
+    ((delivered, failed),) = env.client.acks
+    assert delivered == [] and failed[0]["id"] == 1 and thread.sent == []
