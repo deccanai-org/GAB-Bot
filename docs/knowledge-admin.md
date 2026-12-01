@@ -144,7 +144,7 @@ People sign in with their Work OS account (OAuth authorization code + PKCE + cli
 sends them to Work OS, `/auth/callback` checks the state, exchanges the code and reads who they are.
 An account Work OS marks as not allowed ("Your Work OS account cannot manage this bot") gets no
 session. The session is a signed, HttpOnly, SameSite=Lax cookie that lasts 8 hours (Secure when
-`ADMIN_PUBLIC_URL` is https); "Sign out" clears it. The activity log records each person's name and
+`ADMIN_PUBLIC_URL` is https); "Sign out" ends every session of that person, including copies of the cookie (a session version kept in the knowledge database). The activity log records each person's name and
 email. There is no shared password and no break-glass login.
 
 Set these in the environment (the app refuses to start and names what is missing; values are never
