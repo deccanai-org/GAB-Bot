@@ -623,12 +623,21 @@ def _setup(bot: discord.Client, config_path=None) -> FaqAnswerer | None:
         d.unanswered_channel or "nowhere (log file only)",
     )
     answerer = FaqAnswerer(bot, settings, brain, question_log)
-    if settings.support.enabled and getattr(bot, "tree", None) is not None:
+    register_commands(bot, settings, answerer)
+    return answerer
+
+
+def register_commands(bot, settings: Settings, answerer: FaqAnswerer) -> None:
+    """Slash commands: support requests, and the Work OS clock and duty commands unless
+    gab_faq.workos.clock_commands is false (the Work OS app then registers the same names)."""
+    tree = getattr(bot, "tree", None)
+    if tree is None:
+        return
+    if settings.support.enabled:
         from .support import SupportDesk  # imported here: support.py uses this module's helpers
 
-        SupportDesk(bot, settings, question_log, workos=answerer.workos).register(bot.tree)
-    if answerer.workos and getattr(bot, "tree", None) is not None:
+        SupportDesk(bot, settings, answerer.question_log, workos=answerer.workos).register(tree)
+    if answerer.workos and settings.workos.clock_commands:
         from .clock import ClockDesk  # only exists while the Work OS integration is on
 
-        ClockDesk(bot, answerer.workos).register(bot.tree)
-    return answerer
+        ClockDesk(bot, answerer.workos).register(tree)

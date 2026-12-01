@@ -174,6 +174,7 @@ missing the integration stays off and a warning is logged at start-up (never the
 | `use_on_duty` | `true` | Name the people from `GET /discord/on-duty` on the card; Work OS pings them, this bot does not DM them. |
 | `outbox` | `true` | Perform the queued actions (`thread_message`, `dm`, `card_update`, `control_panel_post`) and ack them. |
 | `disable_local_reminder_when_live` | `true` | Skip the 60-minute reminder while the outbox poll is succeeding; reply detection continues. |
+| `clock_commands` | `true` | Register `/clockin`, `/break`, `/resume`, `/clockout`, `/oncall` and `/rota`. Set `false` once every Gigi-served project is switched to the Work OS app, which registers the same commands. |
 
 Multi-bot: Work OS serves several bots and scopes channels and the outbox to the calling bot's
 service-account key. A key with no bot record gets 403 `not_registered` (one warning is logged, then

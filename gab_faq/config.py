@@ -311,6 +311,8 @@ class WorkOSSettings:
     use_on_duty: bool = True  # name the people Work OS says are on duty on the card
     outbox: bool = True  # perform what Work OS queues for Discord
     disable_local_reminder_when_live: bool = True  # no 60-minute reminder while the outbox is live
+    # /clockin, /break, /resume, /clockout, /oncall, /rota; false once the Work OS app owns them
+    clock_commands: bool = True
 
     def __post_init__(self):
         for name in (
@@ -319,6 +321,7 @@ class WorkOSSettings:
             "use_on_duty",
             "outbox",
             "disable_local_reminder_when_live",
+            "clock_commands",
         ):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"gab_faq.workos.{name} must be true or false")
