@@ -50,3 +50,74 @@ def test_discord_markup_is_removed_first():
 )
 def test_password_matches_whole_words_only(text, kinds):
     assert sensitive_kinds(text) == kinds
+
+
+# Contract errata E4: per type a match, a look-alike without context (or, for types that need no
+# context, a near-miss shape) and a failing checksum (or, for types without one, a bad format).
+DOCUMENT_CASES = {
+    "passport": (
+        "my passport no J8369854 expires soon",
+        "ticket J8369854 is stuck",
+        "my passport no Q8369854 expires soon",
+    ),
+    "voter_id": (
+        "voter id ABC1234567",
+        "batch ABC1234567 is done",
+        "voter id AB12345678",
+    ),
+    "driving_licence": (
+        "driving licence MH14 20110062821",
+        "reference MH14 20110062821",
+        "driving licence MH14 18110062821",
+    ),
+    "gstin": (
+        "our GSTIN is 27AAPFU0939F1ZV",
+        "code 27AAPFU0939F1Z",
+        "our GSTIN is 27AAPFU0939F1ZW",
+    ),
+    "ssn": (
+        "ssn 123-45-6789",
+        "order 123456789 shipped",
+        "ssn 666-12-3456",
+    ),
+    "us_routing": (
+        "routing number 021000021",
+        "order 021000021 shipped",
+        "routing number 021000022",
+    ),
+    "iban": (
+        "IBAN GB82 WEST 1234 5698 7654 32",
+        "code GB82 WEST",
+        "IBAN GB82WEST12345698765433",
+    ),
+    "swift": (
+        "swift code DEUTDEFF500",
+        "please read DEUTDEFF500",
+        "swift code DEUT12FF",
+    ),
+}
+
+
+@pytest.mark.parametrize("kind", list(DOCUMENT_CASES))
+def test_document_types(kind):
+    match, look_alike, bad = DOCUMENT_CASES[kind]
+    assert kind in sensitive_kinds(match)
+    assert kind not in sensitive_kinds(look_alike)
+    assert kind not in sensitive_kinds(bad)
+
+
+def test_document_checksums():
+    from gab_faq.sensitive import aba_ok, gstin_ok, iban_ok, ssn_ok
+
+    assert gstin_ok("27AAPFU0939F1ZV") and not gstin_ok("27AAPFU0939F1ZW")
+    assert aba_ok("021000021") and not aba_ok("021000022")
+    assert iban_ok("GB82WEST12345698765432") and iban_ok("DE89 3704 0044 0532 0130 00")
+    assert not iban_ok("GB82WEST12345698765433")
+    assert ssn_ok("123456789")
+    assert not any(ssn_ok(v) for v in ("000123456", "666123456", "912345678", "123004567"))
+    assert not ssn_ok("123450000")
+
+
+def test_ssn_without_dashes_needs_context():
+    assert "ssn" in sensitive_kinds("social security 123456789")
+    assert "ssn" not in sensitive_kinds("invoice 123456789")
