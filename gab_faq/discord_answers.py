@@ -33,6 +33,7 @@ from .repeats import RepeatTracker
 from .replies import DEFAULT_ANNOUNCEMENTS, REPEAT_VIA, QuestionLog, format_reply, split_message
 from .routing import classify, hint_for
 from .search import is_small_talk
+from .sensitive import is_sensitive
 from .topics import TopicTracker
 from .workos_bridge import build_workos
 
@@ -439,7 +440,11 @@ class FaqAnswerer:
                     break
                 earlier.insert(0, parent)
                 ref = parent.reference
-        earlier = [m for m in earlier if getattr(m.author, "id", None) in allowed_authors][-limit:]
+        earlier = [m for m in earlier if getattr(m.author, "id", None) in allowed_authors]
+        if self.workos and self.workos.is_handoff(message.channel):
+            # The Work OS app removes these; until it has, they never reach the model.
+            earlier = [m for m in earlier if not is_sensitive(m.content)]
+        earlier = earlier[-limit:]
         return [
             {
                 "role": "assistant" if m.author == self.bot.user else "user",

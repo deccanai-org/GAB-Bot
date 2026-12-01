@@ -338,3 +338,31 @@ def test_intake_channel_is_unchanged_apart_from_classification(tmp_path):
     payload = env.client.doubts[0]
     assert "handoff_reason" not in payload and validate(payload["classification"])
     assert payload["source"] == "gigi_card" and env.client.contexts == []
+
+
+def test_a_reply_to_gigis_answer_outside_a_doubt_is_a_followup(tmp_path):
+    env = setup(tmp_path, NEEDS_PERSON)
+    answer = SimpleNamespace(id=900, author=d.BOT_USER, content="Use Flash.", reference=None)
+    message = Msg("and for batch 15?", env.ch.general, env.guild, env.client.calls)
+    message.reference = SimpleNamespace(message_id=900, resolved=answer, channel_id=10)
+    env.ch.general.messages[900] = answer
+    assert asyncio.run(env.answerer.handle(message))
+    assert env.client.doubts[0]["handoff_reason"] == "followup"
+
+
+class HistoryBrain(d.FakeBrain):
+    def answer(self, question, role="unknown", history=None):
+        self.history = history
+        return super().answer(question, role, history)
+
+
+def test_sensitive_earlier_messages_never_reach_the_model(tmp_path):
+    env = setup(tmp_path)
+    env.answerer.brain = brain = HistoryBrain()
+    earlier = Msg("my OTP is 482913", env.ch.general, env.guild)
+    earlier.id, earlier.reference = 900, None
+    env.ch.general.messages[900] = earlier
+    message = Msg("which model do I use?", env.ch.general, env.guild, env.client.calls)
+    message.reference = SimpleNamespace(message_id=900, resolved=earlier, channel_id=10)
+    asyncio.run(env.answerer.handle(message))
+    assert brain.history == []

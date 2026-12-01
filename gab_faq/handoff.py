@@ -110,6 +110,10 @@ class Handoff:
                     if not last or last[0].author != self.me:
                         return False  # a person is handling this thread
                 unresolved = "followup"
+            elif getattr(getattr(message.reference.resolved, "author", None), "id", None) == (
+                self.me.id
+            ):
+                unresolved = "followup"  # a reply to Gigi's own answer
         question = strip_bot_call(content, self.me, message.guild)
         if not question:
             from .discord_answers import GREETING
