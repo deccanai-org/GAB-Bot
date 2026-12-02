@@ -133,6 +133,7 @@ def doubt_payload(
     handoff_reason: str = "",
     classification: dict | None = None,
     faq_answer_message_id=None,
+    attachments=(),
 ) -> dict:
     """The POST /discord/doubts body. Ids go as strings (Discord ids exceed what JSON numbers hold
     safely); content and the AI attempt are redacted here."""
@@ -156,6 +157,17 @@ def doubt_payload(
         body["faq_answer_message_id"] = (
             str(faq_answer_message_id) if faq_answer_message_id else None
         )
+    if attachments:
+        body["attachments"] = [
+            {
+                "id": str(a.id),
+                "filename": a.filename,
+                "size": a.size,
+                "content_type": a.content_type,
+                "url": a.url,
+            }
+            for a in attachments
+        ]
     if classification:
         body["classification"] = classification
     if isinstance(channel, discord.Thread):

@@ -66,8 +66,9 @@ class HandoffClient(FakeClient):
 class Msg(d.FakeMessage):
     """A question whose replies come back with ids, like discord.py's."""
 
-    def __init__(self, content, channel, guild, calls=None, **kw):
+    def __init__(self, content, channel, guild, calls=None, attachments=(), **kw):
         super().__init__(content, channel, guild, **kw)
+        self.attachments = list(attachments)
         self.created_at = RAISED
         self.calls = calls
 
@@ -183,6 +184,32 @@ def test_faq_limit_hands_off_without_any_reply_text(tmp_path):
     message, handled = ask(env)
     assert handled and message.replies == []
     assert env.client.doubts[0]["handoff_reason"] == "faq_limit"
+
+
+def test_screenshot_only_question_is_handed_off_with_its_attachments(tmp_path):
+    env = setup(tmp_path)
+    shot = SimpleNamespace(
+        id=77, filename="shot.png", size=1234, content_type="image/png", url="https://cdn/x.png"
+    )
+    message, handled = ask(env, "", attachments=[shot])
+    assert handled and message.replies == []
+    doubt = env.client.doubts[0]
+    assert doubt["handoff_reason"] == "unanswered"
+    assert doubt["attachments"] == [
+        {
+            "id": "77",
+            "filename": "shot.png",
+            "size": 1234,
+            "content_type": "image/png",
+            "url": "https://cdn/x.png",
+        }
+    ]
+
+
+def test_empty_message_without_attachments_still_gets_the_greeting(tmp_path):
+    env = setup(tmp_path)
+    message, handled = ask(env, "")
+    assert handled and len(message.replies) == 1 and env.client.doubts == []
 
 
 @pytest.mark.parametrize("limit", ["quota", "per_minute", "too_long"])

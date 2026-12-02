@@ -116,6 +116,9 @@ class Handoff:
                 unresolved = "followup"  # a reply to Gigi's own answer
         question = strip_bot_call(content, self.me, message.guild)
         if not question:
+            if getattr(message, "attachments", None) and unresolved == "unanswered":
+                # A screenshot-only question: a person must see it.
+                return await self._hand_off(message, "", self._role(channel), "unanswered")
             from .discord_answers import GREETING
 
             await message.reply(GREETING, allowed_mentions=allowed_mentions())
@@ -253,6 +256,7 @@ class Handoff:
             handoff_reason=reason,
             classification=classification,
             faq_answer_message_id=faq_answer_message_id,
+            attachments=getattr(message, "attachments", ()),
         )
         result = await self.bridge.send_doubt(payload)
         logged = answer or Answer("", "needs_human")
