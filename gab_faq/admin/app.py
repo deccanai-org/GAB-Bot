@@ -54,7 +54,7 @@ STATUS_LABEL = {"current": "Live", "draft": "Draft", "archived": "Archived"}
 LOOPBACK = {"127.0.0.1", "::1"}
 SESSION_COOKIE, FLOW_COOKIE = "gab_admin_session", "gab_admin_oauth"
 SESSION_SECONDS, FLOW_SECONDS = 8 * 3600, 600
-PUBLIC_PATHS = ("/login", "/auth/callback", "/logout")
+PUBLIC_PATHS = ("/login", "/auth/callback")
 MIN_SIGNING_KEY = 32
 
 
@@ -162,7 +162,9 @@ def render(
     )
     user = request.get("user", "")
     who = (
-        f'Signed in as {esc(user)} · <a href="{link(request, "/logout")}">Sign out</a>'
+        f'Signed in as {esc(user)} · <form method=post action="{link(request, "/logout")}" '
+        'style="display:inline"><button style="background:none;border:0;padding:0;color:inherit;'
+        'font:inherit;text-decoration:underline;cursor:pointer">Sign out</button></form>'
         if user
         else ""
     )
@@ -740,7 +742,7 @@ def create_app(
         [
             web.get("/login", login),
             web.get("/auth/callback", callback),
-            web.get("/logout", logout),
+            web.post("/logout", logout),
             web.get("/", threaded(index)),
             web.get("/upload", threaded(upload_page)),
             web.get("/audit", threaded(audit_page)),

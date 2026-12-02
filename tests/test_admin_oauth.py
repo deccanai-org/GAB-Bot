@@ -156,7 +156,7 @@ def test_full_login_gives_a_session_and_shows_who_is_signed_in(tmp_path):
         text = await page.text()
         assert page.status == 200
         assert "Signed in as Asha Rao &lt;asha@example.com&gt;" in text
-        assert 'href="/logout">Sign out</a>' in text
+        assert '<form method=post action="/logout"' in text and ">Sign out</button>" in text
 
     run_admin(tmp_path, scenario)
 
@@ -246,7 +246,16 @@ def test_the_session_ends_after_eight_hours(tmp_path, monkeypatch):
 def test_logout_clears_the_cookie_and_returns_to_the_login(tmp_path):
     async def scenario(admin):
         token = session_of(await admin.sign_in()).value
-        done = await admin.get("/logout", {"Cookie": f"{admin_app.SESSION_COOKIE}={token}"})
+        cookie = {"Cookie": f"{admin_app.SESSION_COOKIE}={token}"}
+        assert (await admin.get("/logout", cookie)).status == 405  # a link cannot sign anyone out
+        cross = await admin.client.post(
+            "/logout", headers={**cookie, "Origin": "https://evil.example"}, allow_redirects=False
+        )
+        assert cross.status == 403
+        assert (await admin.get("/", cookie)).status == 200  # still signed in
+        done = await admin.client.post(
+            "/logout", headers={**cookie, "Origin": admin.origin}, allow_redirects=False
+        )
         assert done.status == 303 and done.headers["Location"] == "/login"
         cleared = session_of(done)
         assert cleared.value == "" and cleared["max-age"] == "0"
@@ -260,7 +269,9 @@ def test_a_copied_cookie_stops_working_after_sign_out(tmp_path):
         other = session_of(await admin.sign_in()).value  # e.g. a second browser
         cookie = {"Cookie": f"{admin_app.SESSION_COOKIE}={first}"}
         assert (await admin.get("/", cookie)).status == 200
-        await admin.get("/logout", cookie)
+        await admin.client.post(
+            "/logout", headers={**cookie, "Origin": admin.origin}, allow_redirects=False
+        )
         for token in (first, other):  # sign-out ends every session of this person
             page = await admin.get("/", {"Cookie": f"{admin_app.SESSION_COOKIE}={token}"})
             assert page.status == 303 and page.headers["Location"] == "/login"
