@@ -228,6 +228,16 @@ class WorkOSBridge:
         else:
             log.warning("[WorkOS] %s: %s", what, error)
 
+    def _refused(self, kind: str, payload: dict, error: WorkOSError) -> None:
+        """A doubt Work OS refused (4xx) is lost: say so loudly and count it."""
+        if kind == "doubt":
+            self.metrics.add("gab_workos_doubts_refused_total")
+            log.error(
+                "[WorkOS] Doubt for message %s refused and dropped: %s",
+                payload.get("message_id"),
+                error,
+            )
+
     # --- background work ---
 
     def spawn(self, coro: Awaitable) -> None:
@@ -359,6 +369,7 @@ class WorkOSBridge:
                 return {"queued": True}
             else:
                 self._failed(f"{kind} for message {payload.get('message_id')} not sent", e)
+                self._refused(kind, payload, e)
             return None
         if kind == "doubt":
             self.metrics.add("gab_workos_doubts_reported_total")
@@ -375,6 +386,7 @@ class WorkOSBridge:
                     await asyncio.to_thread(self.queue.retry, item)
                     return  # Work OS is still unreachable: try the rest later
                 self._failed(f"Queued {item.kind} dropped", e)
+                self._refused(item.kind, item.payload, e)
             await asyncio.to_thread(self.queue.done, item)
 
     async def context(self, message, mentions_bot: bool) -> dict | None:

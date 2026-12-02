@@ -186,6 +186,15 @@ def test_faq_limit_hands_off_without_any_reply_text(tmp_path):
     assert env.client.doubts[0]["handoff_reason"] == "faq_limit"
 
 
+def test_a_refused_doubt_is_logged_as_an_error_and_counted(tmp_path, caplog):
+    env = setup(tmp_path, NEEDS_PERSON, client=HandoffClient(fail=["create_doubt"]))
+    message, handled = ask(env)
+    assert message.replies == [] and env.client.doubts == []
+    assert "gab_workos_doubts_refused_total 1" in env.bridge.metrics.render()
+    refused = [r for r in caplog.records if "refused and dropped" in r.getMessage()]
+    assert refused and refused[0].levelname == "ERROR"
+
+
 def test_screenshot_only_question_is_handed_off_with_its_attachments(tmp_path):
     env = setup(tmp_path)
     shot = SimpleNamespace(

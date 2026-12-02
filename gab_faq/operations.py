@@ -47,6 +47,7 @@ class Metrics:
                     "gab_ticket_scan_failures_total",
                     "gab_tickets_pending",
                     "gab_tickets_resolved_total",
+                    "gab_workos_doubts_refused_total",
                     "gab_workos_doubts_reported_total",
                     "gab_workos_outbox_delivered_total",
                     "gab_workos_outbox_failed_total",

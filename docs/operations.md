@@ -192,6 +192,7 @@ failure falls back to `support.contacts` and the local reminder. The outbox curs
 the Work OS doubt id of each ticket are kept in `faq_state.sqlite3` on the output volume. Mentions in
 outbox text come only from `mention_user_ids`; `@everyone`, `@here` and role mentions are removed.
 Metrics: `gab_workos_requests_failed_total`, `gab_workos_doubts_reported_total`,
+`gab_workos_doubts_refused_total` (a doubt Work OS refused with a 4xx; logged at error level),
 `gab_workos_outbox_delivered_total`, `gab_workos_outbox_failed_total`.
 
 ### Channels handed to the Work OS app (`role: handoff`)
