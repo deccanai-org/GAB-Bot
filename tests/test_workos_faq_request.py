@@ -100,3 +100,27 @@ def test_work_os_down_fails_the_row_so_it_comes_back(tmp_path):
     asyncio.run(env.bridge.poll_outbox())
     ((delivered, failed),) = env.client.acks
     assert delivered == [] and failed[0]["id"] == 1 and thread.sent == []
+
+
+def test_reply_goes_to_message_id_when_reply_to_message_id_is_missing(tmp_path):
+    replies = []
+
+    class Origin:
+        async def reply(self, content, **kwargs):
+            replies.append(content)
+            return SimpleNamespace(id=7001)
+
+    class Channel(Thread):
+        async def fetch_message(self, id):
+            assert id == 900
+            return Origin()
+
+    item = {"id": 1, "action": "faq_request", "payload": {**PAYLOAD, "thread_id": None}}
+    item["payload"].pop("reply_to_message_id")
+    item["payload"]["message_id"] = "900"
+    env = setup(tmp_path, None, client=OutboxClient(item, post=True))
+    channel = Channel(env.client.calls)
+    channel.id = 10
+    env.answerer.bot.get_channel = lambda i: channel if i == 10 else None
+    asyncio.run(env.bridge.poll_outbox())
+    assert len(replies) == 1 and channel.sent == []

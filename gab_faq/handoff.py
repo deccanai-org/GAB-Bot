@@ -412,8 +412,9 @@ class Handoff:
         )
         chunks = split_message(text, DISCORD_LIMIT)
         reply_to = None
-        if not p.get("thread_id") and p.get("reply_to_message_id"):
-            reply_to = await target.fetch_message(int(p["reply_to_message_id"]))
+        reply_id = p.get("reply_to_message_id") or p.get("message_id")
+        if not p.get("thread_id") and reply_id:
+            reply_to = await target.fetch_message(int(reply_id))
         first = None
         for i, chunk in enumerate(chunks):
             if reply_to is not None and i == 0:
