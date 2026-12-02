@@ -185,6 +185,32 @@ def test_faq_limit_hands_off_without_any_reply_text(tmp_path):
     assert env.client.doubts[0]["handoff_reason"] == "faq_limit"
 
 
+@pytest.mark.parametrize("limit", ["quota", "per_minute", "too_long"])
+def test_limited_answers_from_the_real_guard_hand_off_as_faq_limit(tmp_path, limit):
+    from gab_faq.config import SupportSettings
+    from gab_faq.guard import GuardedEngine
+    from gab_faq.model_limits import ModelLimits, ModelQuota
+
+    env = setup(tmp_path)
+    caps = ModelLimits(
+        questions_per_day=1 if limit == "quota" else 20,
+        questions_per_minute=1 if limit == "per_minute" else 3,
+    )
+    quota = ModelQuota(tmp_path / "usage.sqlite3", caps)
+    if limit != "too_long":
+        quota.reserve("discord:42")  # the asker has already used the allowance
+    env.answerer.brain = GuardedEngine(env.brain, SupportSettings(), quota=quota, limits=caps)
+    text = (
+        "which model for product A? " + "x" * 3000
+        if limit == "too_long"
+        else "which model for product A?"
+    )
+    message, handled = ask(env, text)
+    assert handled and message.replies == []
+    assert env.brain.calls == []
+    assert env.client.doubts[0]["handoff_reason"] == "faq_limit"
+
+
 class Thread(discord.Thread):
     @property
     def parent(self):

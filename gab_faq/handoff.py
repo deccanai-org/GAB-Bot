@@ -129,6 +129,8 @@ class Handoff:
             answer = await self.a._answer(message, question, role)
         except Busy:
             return await self._hand_off(message, question, role, "faq_limit")
+        if answer.outcome == "limited":  # model quota, per-minute cap, too long: post nothing
+            return await self._hand_off(message, question, role, "faq_limit")
         if answer.needs_escalation:
             reason = "repeat" if answer.via == REPEAT_VIA else unresolved
             return await self._hand_off(message, question, role, reason, answer)
