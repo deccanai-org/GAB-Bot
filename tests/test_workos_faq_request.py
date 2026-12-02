@@ -24,7 +24,7 @@ class Thread:
 
 
 PAYLOAD = {
-    "request_id": "r-1",
+    "request_id": 17,
     "doubt_id": "d-77",
     "ticket": "GAB-1042",
     "channel_id": "10",
@@ -61,7 +61,7 @@ def test_answered_request_is_reported_posted_in_the_thread_and_acked(tmp_path):
     env, thread = run_request(tmp_path, Answer("Use v4.", "answered", ["A1"]))
     assert env.client.calls == ["faq_answer", "post", "faq_answer"]
     first, second = env.client.answers
-    assert first["kind"] == "staff_request" and first["request_id"] == "r-1"
+    assert first["kind"] == "staff_request" and first["request_id"] == 17
     assert first["doubt_id"] == "d-77" and first["outcome"] == "answered"
     assert second["answer_message_id"] == "6001"
     assert len(thread.sent) == 1 and "Use v4." in thread.sent[0]
@@ -71,7 +71,7 @@ def test_answered_request_is_reported_posted_in_the_thread_and_acked(tmp_path):
 def test_no_answer_reports_handed_off_posts_nothing_and_acks(tmp_path):
     env, thread = run_request(tmp_path, NEEDS_PERSON)
     ((body,),) = [(b,) for b in env.client.answers]
-    assert body["outcome"] == "handed_off" and body["request_id"] == "r-1"
+    assert body["outcome"] == "handed_off" and body["request_id"] == 17
     assert "answer" not in body and thread.sent == []
     assert env.client.acks == [([1], [])]
 

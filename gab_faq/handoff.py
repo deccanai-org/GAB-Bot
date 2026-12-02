@@ -390,7 +390,7 @@ class Handoff:
         body = {
             "kind": "staff_request",
             "doubt_id": doubt_id,
-            "request_id": request_id,
+            "request_id": int(request_id),
             "guild_id": str(getattr(getattr(target, "guild", None), "id", "") or "") or None,
             "channel_id": str(p["channel_id"]),
             "thread_id": str(p["thread_id"]) if p.get("thread_id") else None,
