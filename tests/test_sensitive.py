@@ -1,5 +1,8 @@
 """The shared sensitive-information rules (Work OS contract 3.10): every vector verbatim."""
 
+import json
+from pathlib import Path
+
 import pytest
 
 from gab_faq.sensitive import is_sensitive, luhn, sensitive_kinds, verhoeff
@@ -45,7 +48,10 @@ def test_discord_markup_is_removed_first():
         ("my opinion is that v4 is better", []),
         ("pin is 4321", ["password"]),
         ("PWD: hunter22", ["password"]),
-        ("otp: abcd", ["otp"]),
+        ("otp: abcd", []),
+        ("otp: ab12", ["otp"]),
+        ("my password is not working", []),
+        ("pin code: 560001", []),
     ],
 )
 def test_password_matches_whole_words_only(text, kinds):
@@ -121,3 +127,16 @@ def test_document_checksums():
 def test_ssn_without_dashes_needs_context():
     assert "ssn" in sensitive_kinds("social security 123456789")
     assert "ssn" not in sensitive_kinds("invoice 123456789")
+
+
+SHARED = json.loads(
+    (Path(__file__).parent / "fixtures" / "discord_sensitive_vectors.json").read_text(
+        encoding="utf-8"
+    )
+)
+
+
+@pytest.mark.parametrize("vector", SHARED, ids=[v["text"][:40] for v in SHARED])
+def test_shared_backend_vectors(vector):
+    """The same file the backend suite runs: both sides must return the same kinds."""
+    assert sensitive_kinds(vector["text"]) == vector["kinds"]
