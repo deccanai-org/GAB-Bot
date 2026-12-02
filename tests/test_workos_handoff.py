@@ -313,6 +313,24 @@ def test_ask_a_person_button_confirms_privately(tmp_path):
     assert env.client.doubts[0]["handoff_reason"] == "ask_person"
 
 
+def test_ask_a_person_failure_does_not_point_to_the_team(tmp_path):
+    env = setup(tmp_path, client=HandoffClient(fail=["create_doubt"]))
+    question = Msg("which model do I use?", env.ch.general, env.guild)
+    env.ch.general.messages[question.id] = question
+    reply = SimpleNamespace(
+        id=777,
+        content="Use Flash.",
+        channel=env.ch.general,
+        reference=SimpleNamespace(message_id=question.id, resolved=question),
+    )
+    interaction = SimpleNamespace(
+        message=reply, user=question.author, response=s.FakeResponse(), followup=s.FakeFollowup()
+    )
+    asyncio.run(env.answerer.followup.on_ask_person(interaction))
+    ((text, _),) = interaction.followup.sent
+    assert "team" not in text.lower() and "try this button again" in text
+
+
 @pytest.mark.parametrize("kind", ["throttle", "task_issue"])
 def test_support_commands_become_support_command_doubts(tmp_path, kind):
     desk, guild, ch, _ = s.setup(tmp_path)

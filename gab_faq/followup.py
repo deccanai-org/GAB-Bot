@@ -594,7 +594,7 @@ class Followup:
             )
             if not delivered:
                 await interaction.followup.send(
-                    "I couldn't send your question to the team. Please try this button again or contact the team directly.",
+                    "I couldn't send your question just now. Please try this button again in a moment.",
                     ephemeral=True,
                 )
                 return
