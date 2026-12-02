@@ -286,11 +286,12 @@ class Handoff:
         question = strip_bot_call(message.content, self.me, message.guild)
         if not question:
             return False
-        await self._reclassify(
-            message, doubt, self.bridge.classification(message.channel, question)
-        )
         if not context.get("gigi_may_answer"):
             return False  # taken, answered or closed: the people handle it
+        if context.get("reason") != "staff_request":  # a staff mention is not the asker's follow-up
+            await self._reclassify(
+                message, doubt, self.bridge.classification(message.channel, question)
+            )
         role = self._role(message.channel)
         try:
             answer = await self.a._answer(message, question, role, repeats=False)

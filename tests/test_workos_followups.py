@@ -4,6 +4,8 @@ reports before posting, and never creates a second doubt."""
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 from gab_faq.contracts import Answer
 from gab_faq.workos import WorkOSError
 
@@ -76,11 +78,17 @@ def test_staff_mention_is_a_staff_request_without_the_solved_button(tmp_path):
 
 
 def test_a_follow_up_with_a_new_category_reclassifies_the_doubt(tmp_path):
-    env, _, _ = followup(
-        tmp_path, context(may=False), text="actually my batch 14 payment is still pending"
-    )
+    env, _, _ = followup(tmp_path, context(), text="actually my batch 14 payment is still pending")
     ((doubt_id, classification),) = env.client.reclassified
     assert doubt_id == "d-77" and classification["category"] == "payment"
+
+
+@pytest.mark.parametrize(
+    "ctx", [context(may=False, reason="taken"), context(reason="staff_request")]
+)
+def test_taken_doubts_and_staff_mentions_are_never_reclassified(tmp_path, ctx):
+    env, _, _ = followup(tmp_path, ctx, text="actually my batch 14 payment is still pending")
+    assert env.client.reclassified == []
 
 
 def test_same_or_catch_all_category_is_not_resent(tmp_path):
