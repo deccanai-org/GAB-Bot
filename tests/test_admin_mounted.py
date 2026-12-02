@@ -27,11 +27,6 @@ from .test_admin import GUIDE_LINES, OAUTH, make_pdf, signed_in  # noqa: E402
 AUTH = signed_in()
 
 
-@pytest.fixture(autouse=True)
-def fresh_limiter():
-    admin_app.FAILED_LOGINS.clear()
-
-
 def big_pdf(extra_bytes: int) -> bytes:
     """A valid one-page PDF made big by a comment after the header (offsets computed after it)."""
     stream = (

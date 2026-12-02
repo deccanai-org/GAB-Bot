@@ -51,8 +51,6 @@ CONFIG = web.AppKey("config", dict)
 MAX_REQUEST_BYTES = MAX_PDF_BYTES + 2_000_000
 
 STATUS_LABEL = {"current": "Live", "draft": "Draft", "archived": "Archived"}
-FAILED_LOGINS: dict[str, list[float]] = {}
-MAX_FAILURES, FAILURE_WINDOW = 5, 60
 LOOPBACK = {"127.0.0.1", "::1"}
 SESSION_COOKIE, FLOW_COOKIE = "gab_admin_session", "gab_admin_oauth"
 SESSION_SECONDS, FLOW_SECONDS = 8 * 3600, 600
@@ -261,11 +259,6 @@ async def security(request: web.Request, handler):
     config = request.app[CONFIG]
     if config.get("require_https") and not is_secure(request):
         return web.Response(status=403, text="HTTPS is required for the admin pages.")
-    client = request.remote or "?"
-    recent = [t for t in FAILED_LOGINS.get(client, []) if time.monotonic() - t < FAILURE_WINDOW]
-    FAILED_LOGINS[client] = recent
-    if len(recent) >= MAX_FAILURES:
-        return web.Response(status=429, text="Too many failed sign-ins. Wait a minute.")
     try:
         if request.path[len(config["prefix"]) :] not in PUBLIC_PATHS:
             person = await signed_in(request)
@@ -315,9 +308,7 @@ def _flow_path(request: web.Request) -> str:
     return request.app[CONFIG]["prefix"] + "/auth"
 
 
-def sign_in_failed(request: web.Request, text: str, status: int = 400, count: bool = True):
-    if count:
-        FAILED_LOGINS.setdefault(request.remote or "?", []).append(time.monotonic())
+def sign_in_failed(request: web.Request, text: str, status: int = 400):
     page = (
         "<!doctype html><html lang=en><head><meta charset=utf-8>"
         '<meta name=viewport content="width=device-width,initial-scale=1">'
@@ -390,7 +381,7 @@ async def callback(request: web.Request) -> web.Response:
     flow = unsign(oauth.signing_key, FLOW_COOKIE, request.cookies.get(FLOW_COOKIE))
     state, code = request.query.get("state", ""), request.query.get("code", "")
     if request.query.get("error"):
-        return sign_in_failed(request, "Work OS did not sign you in.", count=False)
+        return sign_in_failed(request, "Work OS did not sign you in.")
     if not flow or not hmac.compare_digest(state.encode(), flow["s"].encode()):
         return sign_in_failed(request, "The sign-in expired or did not start here. Try again.")
     if not code:
@@ -399,12 +390,12 @@ async def callback(request: web.Request) -> web.Response:
         info = await work_os_person(oauth, code, flow["v"])
     except (aiohttp.ClientError, asyncio.TimeoutError):
         log.warning("Work OS could not be reached for sign-in")
-        return sign_in_failed(request, "Work OS could not be reached.", 502, count=False)
+        return sign_in_failed(request, "Work OS could not be reached.", 502)
     if info is None:
         return sign_in_failed(request, "Work OS refused the sign-in.")
     if info.get("allowed") is not True:
         msg = "Your Work OS account cannot manage this bot"
-        return sign_in_failed(request, msg, 403, count=False)
+        return sign_in_failed(request, msg, 403)
     email = one_line(info.get("email"), 200)
     if not email:
         return sign_in_failed(request, "Work OS sent no email address for you.")

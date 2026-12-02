@@ -115,7 +115,6 @@ def run_admin(tmp_path, scenario, prefix=""):
             async with TestClient(TestServer(root, port=port)) as client:
                 await scenario(Admin(client, workos, store, oauth))
 
-    admin_app.FAILED_LOGINS.clear()
     asyncio.run(main())
 
 
@@ -171,7 +170,7 @@ def test_the_session_cookie_is_secure_when_the_public_address_is_https(tmp_path)
     run_admin(tmp_path, scenario)
 
 
-def test_a_wrong_state_is_refused_and_repeated_ones_are_throttled(tmp_path):
+def test_a_wrong_state_is_refused_and_repeated_ones_never_lock_anyone_out(tmp_path):
     async def scenario(admin):
         _, _, cookie = await admin.start_login()
         bad = await admin.callback("not-the-state", cookie.value)
@@ -179,10 +178,9 @@ def test_a_wrong_state_is_refused_and_repeated_ones_are_throttled(tmp_path):
         assert admin.workos.token_forms == []  # never reached Work OS
         nothing = await admin.get("/auth/callback?code=x&state=y")  # no sign-in cookie at all
         assert nothing.status == 400
-        for _ in range(3):
-            await admin.callback("nope", cookie.value)
-        assert (await admin.callback("nope", cookie.value)).status == 429
-        assert (await admin.get("/login")).status == 429  # the wait applies to the client
+        for _ in range(10):  # no lockout: anyone failing must not lock the admins out
+            assert (await admin.callback("nope", cookie.value)).status == 400
+        assert (await admin.get("/login")).status == 303
 
     run_admin(tmp_path, scenario)
 

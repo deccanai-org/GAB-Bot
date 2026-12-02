@@ -87,11 +87,6 @@ GUIDE_LINES = [
 AUTH = signed_in()
 
 
-@pytest.fixture(autouse=True)
-def fresh_limiter():
-    admin_app.FAILED_LOGINS.clear()
-
-
 class Session:
     def __init__(self, client):
         self.client = client
