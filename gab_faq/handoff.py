@@ -288,7 +288,10 @@ class Handoff:
             return False
         if not context.get("gigi_may_answer"):
             return False  # taken, answered or closed: the people handle it
-        if context.get("reason") != "staff_request":  # a staff mention is not the asker's follow-up
+        asker = context.get("asker_discord_id") or doubt.get("asker_discord_id")
+        if context.get("reason") != "staff_request" and (  # only the asker's own follow-up
+            asker is None or str(asker) == str(message.author.id)
+        ):
             await self._reclassify(
                 message, doubt, self.bridge.classification(message.channel, question)
             )

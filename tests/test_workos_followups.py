@@ -83,6 +83,15 @@ def test_a_follow_up_with_a_new_category_reclassifies_the_doubt(tmp_path):
     assert doubt_id == "d-77" and classification["category"] == "payment"
 
 
+def test_only_the_askers_follow_up_reclassifies(tmp_path):
+    other = {**context(), "asker_discord_id": "999"}
+    env, _, _ = followup(tmp_path, other, text="actually my batch 14 payment is still pending")
+    assert env.client.reclassified == []
+    mine = {**context(), "asker_discord_id": "42"}
+    env, _, _ = followup(tmp_path, mine, text="actually my batch 14 payment is still pending")
+    assert [c["category"] for _, c in env.client.reclassified] == ["payment"]
+
+
 @pytest.mark.parametrize(
     "ctx", [context(may=False, reason="taken"), context(reason="staff_request")]
 )
