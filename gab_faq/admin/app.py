@@ -291,7 +291,9 @@ async def security(request: web.Request, handler):
         )
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Referrer-Policy"] = (
+        "same-origin"  # no-referrer makes Chromium send Origin: null
+    )
     if not response.headers.get("Content-Security-Policy"):
         # Sign-in is a plain redirect (a link, not a form), so form-action 'self' stays.
         response.headers["Content-Security-Policy"] = (

@@ -381,3 +381,11 @@ def test_the_server_refuses_to_start_without_the_settings(tmp_path, monkeypatch,
     assert main(["--store", str(tmp_path / "k.sqlite3")]) == 2
     error = capsys.readouterr().err
     assert "WORKOS_OAUTH_CLIENT_SECRET" in error and "ADMIN_SESSION_SECRET" in error
+
+
+def test_referrer_policy_is_same_origin_so_forms_keep_their_origin(tmp_path):
+    async def scenario(admin):
+        response = await admin.get("/login")
+        assert response.headers["Referrer-Policy"] == "same-origin"
+
+    run_admin(tmp_path, scenario)
