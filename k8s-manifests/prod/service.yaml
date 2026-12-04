@@ -1,0 +1,18 @@
+# Gives the bot's health port a stable cluster name, so the Work OS status page can check
+# http://gab-bot-prod.gab-bot.svc.cluster.local:8080/health/ready. Port 8080 serves only
+# /health/live, /health/ready and /metrics. ClusterIP: nothing outside the cluster reaches it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: gab-bot-prod
+  namespace: gab-bot
+  labels:
+    app: gab-bot-prod
+spec:
+  type: ClusterIP
+  selector:
+    app: gab-bot-prod
+  ports:
+  - name: health
+    port: 8080
+    targetPort: health

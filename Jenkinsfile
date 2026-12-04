@@ -96,6 +96,7 @@ pipeline {
                             set -e
                             kubectl apply -f "$MANIFEST_DIR/secret.yaml"
                             kubectl apply -f "$MANIFEST_DIR/output-pvc.yaml"
+                            kubectl apply -f "$MANIFEST_DIR/service.yaml"
                             sed "s|$ECR_URI/$ECR_REPO:release-required|$ECR_URI/$ECR_REPO@$IMAGE_DIGEST|" "$MANIFEST_DIR/deployment.yaml" > rendered-deployment.yaml
                             grep -q "$ECR_REPO@$IMAGE_DIGEST" rendered-deployment.yaml
                             kubectl apply -f rendered-deployment.yaml
