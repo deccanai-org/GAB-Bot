@@ -687,7 +687,7 @@ class WorkOSBridge:
                 )
         return rows[:KNOWN_CHANNELS_MAX]
 
-    def channels_changed(self, *_) -> None:
+    async def channels_changed(self, *_) -> None:  # discord.py listeners must be coroutines
         """A guild channel was created, deleted or changed: report soon (see KNOWN_CHANNELS_DEBOUNCE)."""
         self._channels_dirty_at = self.clock()
 

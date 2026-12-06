@@ -553,7 +553,7 @@ def test_channel_changes_are_debounced_into_one_report(tmp_path, monkeypatch):
     run(bridge.report_channels_if_due())
     for _ in range(3):  # a burst: create, update, update
         clock.now += 2
-        bridge.channels_changed(object())
+        run(bridge.channels_changed(object()))
     run(bridge.report_channels_if_due())
     assert len(api.known) == 1  # still inside the debounce window
     clock.now += 10
@@ -583,3 +583,12 @@ def test_listeners_for_channel_create_delete_and_update_are_registered(tmp_path)
         "on_guild_channel_delete",
         "on_guild_channel_update",
     ]
+
+
+def test_channel_change_listener_is_a_coroutine():
+    """discord.py's add_listener refuses plain functions, which crashed the bot at start."""
+    import inspect
+
+    from gab_faq.workos_bridge import WorkOSBridge
+
+    assert inspect.iscoroutinefunction(WorkOSBridge.channels_changed)
