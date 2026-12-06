@@ -28,3 +28,10 @@ def knowledge():
 @pytest.fixture
 def current_knowledge():
     return KnowledgeBase(CURRENT_KNOWLEDGE)
+
+
+@pytest.fixture(autouse=True)
+def default_model_provider(monkeypatch):
+    # A developer's shell or .env must not redirect the suite to another provider.
+    for name in ("GIGI_LLM_ENDPOINT", "GIGI_LLM_API_KEY", "GIGI_LLM_MODEL"):
+        monkeypatch.delenv(name, raising=False)

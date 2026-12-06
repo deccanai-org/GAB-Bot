@@ -17,7 +17,6 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
-import os
 import sqlite3
 import sys
 import tempfile
@@ -26,7 +25,14 @@ from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 
-from .config import CONFIG_PATH, load_environment, load_settings
+from .config import (
+    CONFIG_PATH,
+    is_dashscope,
+    llm_api_key,
+    llm_host,
+    load_environment,
+    load_settings,
+)
 from .engine import build_engine, describe
 from .knowledge import KnowledgeBase, build_knowledge
 from .knowledge_store import redact_location
@@ -41,15 +47,20 @@ PING_QUESTION = "Explain the Gemini debug JSON requirements for Phase 6.1."
 def qwen_status(settings) -> list[str]:
     if settings.engine != "qwen":
         return [f"  engine is {settings.engine!r}: no model calls"]
-    key = os.environ.get("DASHSCOPE_API_KEY", "").strip()
+    key = llm_api_key()
     return [
-        f"  model:                      {settings.model} (Alibaba Model Studio, Singapore)",
+        f"  endpoint host:              {llm_host(settings.llm_endpoint)}",
+        f"  model:                      {settings.model}",
         f"  questions sent to Qwen:     {settings.external_questions_approved}"
         + ("" if settings.external_questions_approved else "  (off: GAB questions go to people)"),
         f"  thread history sent:        {settings.external_history_approved}",
         f"  thinking enabled:           {settings.enable_thinking}",
-        f"  DASHSCOPE_API_KEY set:      {bool(key)}"
-        + (f" (starts with sk-: {key.startswith('sk-')})" if key else ""),
+        f"  LLM API key set:            {bool(key)} (GIGI_LLM_API_KEY or DASHSCOPE_API_KEY)"
+        + (
+            f" (starts with sk-: {key.startswith('sk-')})"
+            if key and is_dashscope(settings.llm_endpoint)
+            else ""
+        ),
         f"  budget:                     ~{settings.model_limits.max_input_tokens} input / "
         f"{settings.model_limits.max_output_tokens} output tokens, "
         f"{settings.model_limits.provider_calls_per_question} calls per question",
@@ -92,9 +103,9 @@ def check(settings, knowledge: KnowledgeBase) -> int:
         f"Slack answer channels: {', '.join(sorted(s.answer_channels)) or 'none (only @mentions)'}"
     )
     print("Secrets set (values not shown):")
-    print(f"  DASHSCOPE_API_KEY: {settings.dashscope_api_key_set}")
-    print(f"  DISCORD_TOKEN:     {bool(settings.discord_token)}")
-    print(f"  SLACK tokens:      {bool(settings.slack_bot_token and settings.slack_app_token)}")
+    print(f"  LLM API key:   {settings.dashscope_api_key_set}")
+    print(f"  DISCORD_TOKEN: {bool(settings.discord_token)}")
+    print(f"  SLACK tokens:  {bool(settings.slack_bot_token and settings.slack_app_token)}")
     return 0
 
 
@@ -192,14 +203,16 @@ def ping(settings, knowledge) -> int:
     print(f"  HTTP status per request: {statuses or ['none sent']}")
     tokens = [(row[1], row[2]) for row in rows if row[1] is not None]
     if tokens:
-        print(f"  tokens (input, output) reported by Alibaba: {tokens}")
+        print(f"  tokens (input, output) reported by the provider: {tokens}")
     print(
         f"Reply passed validation: {'yes' if accepted else 'NO'} ({answer.outcome}, {answer.via})"
     )
     if answer.escalation_reason:
         print(f"  reason: {answer.escalation_reason}")
     if "401" in statuses or "403" in statuses:
-        print("  The key was rejected: check DASHSCOPE_API_KEY (Singapore region key).")
+        print(
+            "  The key was rejected: check GIGI_LLM_API_KEY / DASHSCOPE_API_KEY for this endpoint."
+        )
     return 0 if accepted else 1
 
 
@@ -237,7 +250,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "check":
         return check(settings, knowledge)
     if settings.engine == "qwen" and not settings.dashscope_api_key_set:
-        raise SystemExit("Qwen requires DASHSCOPE_API_KEY in .env or deployment secrets.")
+        raise SystemExit(
+            "Qwen requires DASHSCOPE_API_KEY (or GIGI_LLM_API_KEY) in .env or deployment secrets."
+        )
     if args.command == "ping":
         return ping(settings, knowledge)
     if args.command == "slack":

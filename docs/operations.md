@@ -104,6 +104,25 @@ For rollback, render/apply the previous verified digest. Preserve the PVC. The
 current schema changes are additive; future destructive migrations need their own
 backup and compatibility plan. Do not restore a database over an active process.
 
+## Model provider settings
+
+Environment variables (secrets as for the other keys: ignored `.env` or the `/app/secrets` files).
+Unset means the production defaults, unchanged.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `DASHSCOPE_API_KEY` | none | Key for Alibaba Model Studio (Singapore). Used when `GIGI_LLM_API_KEY` is empty. |
+| `GIGI_LLM_API_KEY` | none | Key for the endpoint in use. Wins over `DASHSCOPE_API_KEY`. A value alone is enough for Gigi to start answering. |
+| `GIGI_LLM_ENDPOINT` | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions` | Full chat/completions URL. HTTPS only; the key is sent here. |
+| `GIGI_LLM_MODEL` | `gab_faq.model` (`qwen3-omni-flash`) | Model name sent to the provider. Setting it lifts the check that `gab_faq.model` is `qwen3-omni-flash`. |
+
+The DashScope-only body fields `enable_thinking` and `modalities` are sent only when the endpoint
+host contains `dashscope`; other providers get the plain OpenAI-style body (streaming with usage).
+The shared provider quota and the `model_limits` caps apply to every provider. Run `gigi check` to see
+the endpoint host, model and whether a key is set. Example for the Command Code provider
+(`GET https://api.commandcode.ai/provider/v1/models` lists the model ids):
+`GIGI_LLM_ENDPOINT=https://api.commandcode.ai/provider/v1/chat/completions`.
+
 ## Health, alerts, and capacity
 
 - `/health/live`: event loop is serving requests. A gateway outage alone does not

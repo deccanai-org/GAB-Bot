@@ -70,6 +70,12 @@ omitted. The configuration explicitly selects `engine: qwen` and
 Set `DASHSCOPE_API_KEY` in ignored `.env` or deployment secrets. Do not put the
 key in Git, questions, logs or chat messages.
 
+For a dev or test run the model provider can be swapped without code changes: set
+`GIGI_LLM_ENDPOINT` (full HTTPS chat/completions URL), `GIGI_LLM_API_KEY` and
+`GIGI_LLM_MODEL` (any OpenAI-compatible provider). With none of them set nothing
+changes. `gigi check` prints the endpoint host and model in use, never the key. See
+"Model provider settings" in [docs/operations.md](docs/operations.md).
+
 **Qwen is on for questions** (`external_questions_approved: true`, approved by the
 project owner on 15 November 2026); earlier thread messages are not sent
 (`external_history_approved: false`). Setting `external_questions_approved: false`
