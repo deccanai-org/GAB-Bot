@@ -10,7 +10,7 @@ Two places, the same as the rest of the bot:
       GIGI_LLM_API_KEY    key for another OpenAI-compatible provider (wins over DASHSCOPE_API_KEY)
       WORKOS_API_KEY      Work OS service-account key (only with gab_faq.workos.enabled)
     Not secret, but also from the environment: WORKOS_API_BASE, WORKOS_APP_BASE (Work OS API / app origins),
-    GIGI_LLM_ENDPOINT / GIGI_LLM_MODEL (model provider URL and model name).
+    GIGI_LLM_ENDPOINT / GIGI_LLM_MODEL (model provider URL and model name), GAB_CONFIG (config file).
 
 Secrets are never written in code or in config.yaml.
 """
@@ -35,7 +35,9 @@ from .search import SearchSettings
 from .topics import TopicSettings
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-CONFIG_PATH = PROJECT_ROOT / "config.yaml"
+# GAB_CONFIG (process environment, read at import) lets a deployment mount another config file
+# without rebuilding the image.
+CONFIG_PATH = Path(os.environ.get("GAB_CONFIG", "").strip() or PROJECT_ROOT / "config.yaml")
 SECRETS_DIR = Path("/app/secrets")
 
 

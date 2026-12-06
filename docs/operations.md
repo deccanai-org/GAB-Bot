@@ -115,6 +115,7 @@ Unset means the production defaults, unchanged.
 | `GIGI_LLM_API_KEY` | none | Key for the endpoint in use. Wins over `DASHSCOPE_API_KEY`. A value alone is enough for Gigi to start answering. |
 | `GIGI_LLM_ENDPOINT` | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions` | Full chat/completions URL. HTTPS only; the key is sent here. |
 | `GIGI_LLM_MODEL` | `gab_faq.model` (`qwen3-omni-flash`) | Model name sent to the provider. Setting it lifts the check that `gab_faq.model` is `qwen3-omni-flash`. |
+| `GAB_CONFIG` | `config.yaml` next to `bot.py` | Path of the config file to load (process environment, read at start; not from `.env`). Mount a dev config and point this at it; no rebuild. |
 
 The DashScope-only body fields `enable_thinking` and `modalities` are sent only when the endpoint
 host contains `dashscope`; other providers get the plain OpenAI-style body (streaming with usage).

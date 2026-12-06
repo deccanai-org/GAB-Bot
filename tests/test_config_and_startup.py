@@ -252,3 +252,26 @@ def test_workos_secret_and_origins_come_from_the_environment(tmp_path, monkeypat
     assert s.workos.enabled and s.workos_api_key == "wos_abc"
     assert s.workos_api_base == "https://api.example.test" and s.workos_app_base == ""
     assert "wos_abc" not in repr(s)
+
+
+def _config_path(**env):
+    result = subprocess.run(
+        [sys.executable, "-c", "from gab_faq.config import CONFIG_PATH; print(CONFIG_PATH)"],
+        cwd=ROOT,
+        env={**{k: v for k, v in os.environ.items() if k != "GAB_CONFIG"}, **env},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
+def test_config_path_defaults_to_the_bundled_file():
+    assert _config_path() == str(ROOT / "config.yaml")
+    assert _config_path(GAB_CONFIG="  ") == str(ROOT / "config.yaml")
+
+
+def test_gab_config_overrides_the_config_path(tmp_path):
+    other = tmp_path / "config.dev.yaml"
+    assert _config_path(GAB_CONFIG=str(other)) == str(other)
