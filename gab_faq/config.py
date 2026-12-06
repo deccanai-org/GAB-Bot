@@ -217,15 +217,33 @@ def is_commandcode(url: str) -> bool:
     return host == "commandcode.ai" or host.endswith(".commandcode.ai")
 
 
+ZDR_ON = ("1", "true", "on", "yes")
+ZDR_OFF = ("0", "false", "off", "no")
+
+
+def llm_zdr_enabled() -> bool:
+    """GIGI_LLM_ZDR: zero data retention for Command Code. Unset means on; anything else is an error."""
+    value = os.environ.get("GIGI_LLM_ZDR", "").strip().lower()
+    if not value or value in ZDR_ON:
+        return True
+    if value in ZDR_OFF:
+        return False
+    raise ValueError("GIGI_LLM_ZDR must be one of: " + ", ".join(ZDR_ON + ZDR_OFF))
+
+
+def zdr_applies(url: str) -> bool:
+    return is_commandcode(url) and llm_zdr_enabled()
+
+
 def llm_headers(url: str, key: str) -> dict[str, str]:
     """Request headers for the model provider.
 
-    Command Code always gets zero data retention (x-cmd-zdr: 1): it then routes only to upstreams
-    that keep nothing and never train, and a model with no such upstream fails with 422 instead of
-    keeping the prompt.
+    Command Code gets zero data retention (x-cmd-zdr: 1) unless GIGI_LLM_ZDR turns it off: it then
+    routes only to upstreams that keep nothing and never train, and a model with no such upstream
+    fails with 422 instead of keeping the prompt.
     """
     headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
-    if is_commandcode(url):
+    if zdr_applies(url):
         headers["x-cmd-zdr"] = "1"
     return headers
 
@@ -414,6 +432,7 @@ class Settings:
     # False when GIGI_LLM_MODEL names the model: the DashScope model-name pin then does not apply.
     model_pinned: bool = True
     llm_endpoint: str = DASHSCOPE_ENDPOINT
+    llm_zdr: bool = True  # GIGI_LLM_ZDR; only Command Code reads it
     search: SearchSettings = field(default_factory=SearchSettings)
     # With engine qwen: when Qwen says "not in the FAQ" or fails, post a CONFIDENT local search
     # match instead of escalating. Needs the embedding model (bundled in the image).
@@ -504,6 +523,7 @@ def load_settings(config_path: Path = CONFIG_PATH) -> Settings:
         model=llm_model_override() or str(faq.get("model", QWEN_MODEL)).strip().lower(),
         model_pinned=not llm_model_override(),
         llm_endpoint=llm_endpoint(),
+        llm_zdr=llm_zdr_enabled(),
         search=_search(faq.get("search")),
         local_backstop=bool(faq.get("local_backstop", True)),
         external_questions_approved=faq.get("external_questions_approved") is True,

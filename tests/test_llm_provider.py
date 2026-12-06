@@ -21,7 +21,7 @@ COMMANDCODE = "https://api.commandcode.ai/provider/v1/chat/completions"
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch):
-    for name in ("GIGI_LLM_ENDPOINT", "GIGI_LLM_API_KEY", "GIGI_LLM_MODEL"):
+    for name in ("GIGI_LLM_ENDPOINT", "GIGI_LLM_API_KEY", "GIGI_LLM_MODEL", "GIGI_LLM_ZDR"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("DASHSCOPE_API_KEY", "SYNTHETIC_ALIBABA_KEY")
 
@@ -158,3 +158,38 @@ def test_check_reports_zero_data_retention(monkeypatch):
     monkeypatch.delenv("GIGI_LLM_ENDPOINT")
     monkeypatch.delenv("GIGI_LLM_MODEL")
     assert "  zero data retention:        provider default" in qwen_status(load_settings())
+
+
+def commandcode_env(monkeypatch, zdr=None):
+    monkeypatch.setenv("GIGI_LLM_ENDPOINT", COMMANDCODE)
+    monkeypatch.setenv("GIGI_LLM_MODEL", "some-provider/some-model")
+    monkeypatch.setenv("GIGI_LLM_API_KEY", "SYNTHETIC_COMMANDCODE_KEY")
+    if zdr is not None:
+        monkeypatch.setenv("GIGI_LLM_ZDR", zdr)
+
+
+@pytest.mark.parametrize("value", ["0", "false", "OFF", " no "])
+def test_zdr_can_be_turned_off(knowledge, monkeypatch, value):
+    commandcode_env(monkeypatch, value)
+    settings = load_settings()
+    assert settings.llm_zdr is False
+    assert "x-cmd-zdr" not in ask(knowledge).headers
+    assert any("OFF (GIGI_LLM_ZDR)" in line for line in qwen_status(settings))
+
+
+@pytest.mark.parametrize("value", ["", "1", "true", "On", "yes"])
+def test_zdr_stays_on_for_on_values_and_unset(knowledge, monkeypatch, value):
+    commandcode_env(monkeypatch, value)
+    assert load_settings().llm_zdr is True
+    assert ask(knowledge).headers["x-cmd-zdr"] == "1"
+
+
+def test_unknown_zdr_value_stops_start(monkeypatch):
+    commandcode_env(monkeypatch, "maybe")
+    with pytest.raises(ValueError, match="GIGI_LLM_ZDR"):
+        load_settings()
+
+
+def test_zdr_switch_never_adds_the_header_for_other_providers(knowledge, monkeypatch):
+    monkeypatch.setenv("GIGI_LLM_ZDR", "1")
+    assert "x-cmd-zdr" not in ask(knowledge).headers

@@ -52,7 +52,13 @@ def qwen_status(settings) -> list[str]:
     return [
         f"  endpoint host:              {llm_host(settings.llm_endpoint)}",
         "  zero data retention:        "
-        + ("on (x-cmd-zdr: 1)" if is_commandcode(settings.llm_endpoint) else "provider default"),
+        + (
+            "provider default"
+            if not is_commandcode(settings.llm_endpoint)
+            else "on (x-cmd-zdr: 1)"
+            if settings.llm_zdr
+            else "OFF (GIGI_LLM_ZDR): prompts may be kept up to 30 days"
+        ),
         f"  model:                      {settings.model}",
         f"  questions sent to Qwen:     {settings.external_questions_approved}"
         + ("" if settings.external_questions_approved else "  (off: GAB questions go to people)"),

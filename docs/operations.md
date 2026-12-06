@@ -115,6 +115,7 @@ Unset means the production defaults, unchanged.
 | `GIGI_LLM_API_KEY` | none | Key for the endpoint in use. Wins over `DASHSCOPE_API_KEY`. A value alone is enough for Gigi to start answering. |
 | `GIGI_LLM_ENDPOINT` | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions` | Full chat/completions URL. HTTPS only; the key is sent here. |
 | `GIGI_LLM_MODEL` | `gab_faq.model` (`qwen3-omni-flash`) | Model name sent to the provider. Setting it lifts the check that `gab_faq.model` is `qwen3-omni-flash`. |
+| `GIGI_LLM_ZDR` | `1` (on) | Zero data retention for Command Code (`x-cmd-zdr: 1`). `0`/`false`/`off`/`no` turns it off; `1`/`true`/`on`/`yes` or unset keeps it on; any other value stops Gigi at start. Ignored for other providers. |
 | `GAB_CONFIG` | `config.yaml` next to `bot.py` | Path of the config file to load (process environment, read at start; not from `.env`). Mount a dev config and point this at it; no rebuild. |
 
 The DashScope-only body fields `enable_thinking` and `modalities` are sent only when the endpoint
@@ -124,7 +125,7 @@ the endpoint host, model and whether a key is set. Example for the Command Code 
 (`GET https://api.commandcode.ai/provider/v1/models` lists the model ids):
 `GIGI_LLM_ENDPOINT=https://api.commandcode.ai/provider/v1/chat/completions`.
 
-Requests to a `commandcode.ai` host always carry `x-cmd-zdr: 1` (zero data retention): Command Code
+Requests to a `commandcode.ai` host carry `x-cmd-zdr: 1` (zero data retention) unless `GIGI_LLM_ZDR=0`: Command Code
 then routes only to upstreams that keep nothing and do not train on prompts. A model with no such
 upstream answers `422 cmd_zdr_no_providers`, so pick a ZDR-capable model (`gigi ping` shows it).
 `gigi check` prints whether zero data retention is on.
