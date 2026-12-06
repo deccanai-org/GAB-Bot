@@ -5,7 +5,13 @@ import json
 import pytest
 
 from gab_faq.__main__ import qwen_status
-from gab_faq.config import DASHSCOPE_ENDPOINT, QWEN_MODEL, is_dashscope, load_settings
+from gab_faq.config import (
+    DASHSCOPE_ENDPOINT,
+    QWEN_MODEL,
+    is_commandcode,
+    is_dashscope,
+    load_settings,
+)
 from gab_faq.engine import describe
 
 from .test_qwen import ENDPOINT, MODEL, Qwen, fake_client
@@ -117,3 +123,38 @@ def test_check_reports_host_and_model_but_never_the_key(monkeypatch):
     assert "api.commandcode.ai" in text and "Vendor/Some-Model" in text
     assert "SYNTHETIC_COMMANDCODE_KEY" not in text and "SYNTHETIC_ALIBABA_KEY" not in text
     assert "/provider/v1" not in text  # host only, no path
+
+
+def test_commandcode_requests_ask_for_zero_data_retention(knowledge, monkeypatch):
+    monkeypatch.setenv("GIGI_LLM_ENDPOINT", COMMANDCODE)
+    monkeypatch.setenv("GIGI_LLM_MODEL", "some-provider/some-model")
+    monkeypatch.setenv("GIGI_LLM_API_KEY", "SYNTHETIC_COMMANDCODE_KEY")
+    load_settings()
+    assert ask(knowledge).headers["x-cmd-zdr"] == "1"
+
+
+def test_dashscope_requests_carry_no_commandcode_header(knowledge):
+    assert "x-cmd-zdr" not in ask(knowledge).headers
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        (COMMANDCODE, True),
+        ("https://commandcode.ai/provider/v1/chat/completions", True),
+        ("https://api.commandcode.ai.example.com/v1/chat/completions", False),
+        ("https://example.com/commandcode.ai/v1/chat/completions", False),
+        (DASHSCOPE_ENDPOINT, False),
+    ],
+)
+def test_is_commandcode_looks_at_the_host_only(url, expected):
+    assert is_commandcode(url) is expected
+
+
+def test_check_reports_zero_data_retention(monkeypatch):
+    monkeypatch.setenv("GIGI_LLM_ENDPOINT", COMMANDCODE)
+    monkeypatch.setenv("GIGI_LLM_MODEL", "some-provider/some-model")
+    assert "  zero data retention:        on (x-cmd-zdr: 1)" in qwen_status(load_settings())
+    monkeypatch.delenv("GIGI_LLM_ENDPOINT")
+    monkeypatch.delenv("GIGI_LLM_MODEL")
+    assert "  zero data retention:        provider default" in qwen_status(load_settings())

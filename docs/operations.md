@@ -124,6 +124,11 @@ the endpoint host, model and whether a key is set. Example for the Command Code 
 (`GET https://api.commandcode.ai/provider/v1/models` lists the model ids):
 `GIGI_LLM_ENDPOINT=https://api.commandcode.ai/provider/v1/chat/completions`.
 
+Requests to a `commandcode.ai` host always carry `x-cmd-zdr: 1` (zero data retention): Command Code
+then routes only to upstreams that keep nothing and do not train on prompts. A model with no such
+upstream answers `422 cmd_zdr_no_providers`, so pick a ZDR-capable model (`gigi ping` shows it).
+`gigi check` prints whether zero data retention is on.
+
 ## Health, alerts, and capacity
 
 - `/health/live`: event loop is serving requests. A gateway outage alone does not

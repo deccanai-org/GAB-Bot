@@ -35,6 +35,7 @@ from .config import (
     is_dashscope,
     llm_api_key,
     llm_endpoint,
+    llm_headers,
     llm_model_override,
 )
 from .contracts import Answer
@@ -448,10 +449,7 @@ class Qwen:
                     client.stream(
                         "POST",
                         self.endpoint,
-                        headers={
-                            "Authorization": f"Bearer {key}",
-                            "Content-Type": "application/json",
-                        },
+                        headers=llm_headers(self.endpoint, key),
                         content=request_bytes(request),
                         timeout=httpx.Timeout(min(10, remaining), connect=min(5, remaining)),
                         follow_redirects=False,

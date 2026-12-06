@@ -212,6 +212,24 @@ def is_dashscope(url: str) -> bool:
     return "dashscope" in llm_host(url)
 
 
+def is_commandcode(url: str) -> bool:
+    host = llm_host(url)
+    return host == "commandcode.ai" or host.endswith(".commandcode.ai")
+
+
+def llm_headers(url: str, key: str) -> dict[str, str]:
+    """Request headers for the model provider.
+
+    Command Code always gets zero data retention (x-cmd-zdr: 1): it then routes only to upstreams
+    that keep nothing and never train, and a model with no such upstream fails with 422 instead of
+    keeping the prompt.
+    """
+    headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+    if is_commandcode(url):
+        headers["x-cmd-zdr"] = "1"
+    return headers
+
+
 def llm_api_key() -> str:
     """GIGI_LLM_API_KEY, else DASHSCOPE_API_KEY, else empty. Never log or print the value."""
     for name in ("GIGI_LLM_API_KEY", "DASHSCOPE_API_KEY"):

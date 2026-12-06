@@ -27,6 +27,7 @@ from pathlib import Path
 
 from .config import (
     CONFIG_PATH,
+    is_commandcode,
     is_dashscope,
     llm_api_key,
     llm_host,
@@ -50,6 +51,8 @@ def qwen_status(settings) -> list[str]:
     key = llm_api_key()
     return [
         f"  endpoint host:              {llm_host(settings.llm_endpoint)}",
+        "  zero data retention:        "
+        + ("on (x-cmd-zdr: 1)" if is_commandcode(settings.llm_endpoint) else "provider default"),
         f"  model:                      {settings.model}",
         f"  questions sent to Qwen:     {settings.external_questions_approved}"
         + ("" if settings.external_questions_approved else "  (off: GAB questions go to people)"),
