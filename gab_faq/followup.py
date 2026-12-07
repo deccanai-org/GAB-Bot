@@ -520,8 +520,6 @@ class Followup:
             embed=embed, view=self.card_view(doubt_id, answered=True)
         )
         await asyncio.to_thread(self.tickets.status, card.channel_id, card.message_id, "answered")
-        if self.workos:
-            self.workos.event(doubt_id, "resolved", interaction.user.id)
 
     async def on_card_event(self, interaction: discord.Interaction, kind: str, done: str) -> None:
         """Claim / Can't answer: tell Work OS who pressed it (the presser's Discord id)."""

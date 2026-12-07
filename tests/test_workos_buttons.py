@@ -1,5 +1,5 @@
 """Staff-card buttons and the events they send to Work OS: Claim, Can't answer, Open in Work OS,
-Mark as answered (resolved) and human-reply detection (replied)."""
+Mark as answered (card only, nothing sent) and human-reply detection (replied)."""
 
 import asyncio
 from types import SimpleNamespace
@@ -125,11 +125,11 @@ def test_buttons_survive_a_restart_because_the_ticket_store_holds_the_doubt(tmp_
     assert client.events == [("d-9", "claimed", "7")]
 
 
-def test_mark_as_answered_posts_resolved_and_keeps_the_link(tmp_path):
+def test_mark_as_answered_only_marks_the_card_and_keeps_the_link(tmp_path):
     card = f.card(11, 100, 5)
     followup, _, client = setup(tmp_path, [card])
     interaction = press(followup, card, "mark_answered")
-    assert client.events == [("d-9", "resolved", "7")]
+    assert client.events == []  # the button never resolves the Work OS doubt
     view = interaction.response.edited["view"]
     assert [c.label for c in view.children][-1] == "Open in Work OS"
     assert followup.tickets.counts() == {"answered": 1}
