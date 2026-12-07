@@ -56,6 +56,10 @@ class OutboxFailure(Exception):
     """An outbox item that can't be performed; the message is the reason reported to Work OS."""
 
 
+class Undeliverable(OutboxFailure):
+    """A failure no retry can fix (e.g. DMs closed): reported once, and the cursor moves past it."""
+
+
 def _user_ids(values) -> list[str]:
     return list(dict.fromkeys(str(v) for v in values or [] if str(v).isdigit()))
 
@@ -516,7 +520,7 @@ class WorkOSBridge:
             log.warning("[WorkOS] Unreadable outbox answer; not polled")
             return
         self._last_ok = self.clock()
-        delivered, failed = [], []
+        delivered, failed, retry = [], [], False
         for item in items:
             if item["id"] in self._done:  # performed earlier, ack didn't go through: only re-ack
                 delivered.append(item["id"])
@@ -525,10 +529,12 @@ class WorkOSBridge:
                 await self._perform(item)
             except OutboxFailure as e:
                 failed.append({"id": item["id"], "error": str(e)})
+                retry = retry or not isinstance(e, Undeliverable)
                 continue
             except Exception:
                 log.exception("[WorkOS] Outbox item %s failed", item["id"])
                 failed.append({"id": item["id"], "error": "unexpected error"})
+                retry = True
                 continue
             delivered.append(item["id"])
             self._done[item["id"]] = None
@@ -546,9 +552,9 @@ class WorkOSBridge:
         self.metrics.add("gab_workos_outbox_failed_total", len(failed))
         for entry in failed:
             log.warning("[WorkOS] Outbox item %s not delivered: %s", entry["id"], entry["error"])
-        # Failed items stay behind the cursor so they are offered again.
+        # Retryable failures stay behind the cursor so they are offered again.
         next_after = data.get("next_after")
-        if not failed and str(next_after).isdigit():
+        if not retry and str(next_after).isdigit():
             await asyncio.to_thread(self.tickets.advance, CURSOR_KEY, int(next_after))
 
     async def _perform(self, item: dict) -> None:
@@ -623,7 +629,7 @@ class WorkOSBridge:
             user = self.bot.get_user(user_id) or await self.bot.fetch_user(user_id)
             await user.send("\n".join(lines)[:DISCORD_LIMIT], allowed_mentions=outbox_mentions([]))
         except discord.Forbidden:
-            raise OutboxFailure("DMs closed") from None
+            raise Undeliverable("DMs closed") from None
 
     async def _card_update(self, p: dict) -> None:
         channel = await self._channel(p["staff_card_channel_id"])

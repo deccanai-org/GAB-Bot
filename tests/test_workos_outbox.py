@@ -352,9 +352,16 @@ def test_cursor_persists_across_restarts_and_is_sent_on_the_next_poll(tmp_path):
 
 
 def test_cursor_does_not_move_past_a_failed_item(tmp_path):
+    api = Api(batch(item(5, "mystery", {}), next_after="9"))
+    poll(bridge_for(tmp_path, api, Bot()))
+    assert TicketStore(tmp_path).cursor(CURSOR_KEY) is None
+
+
+def test_a_closed_dm_is_acked_failed_once_and_not_retried(tmp_path):
     api = Api(batch(item(5, "dm", {"discord_user_id": "7", "text": "x"}), next_after="9"))
     poll(bridge_for(tmp_path, api, Bot(users={7: User(closed=True)})))
-    assert TicketStore(tmp_path).cursor(CURSOR_KEY) is None
+    assert api.acks == [([], [{"id": 5, "error": "DMs closed"}])]
+    assert TicketStore(tmp_path).cursor(CURSOR_KEY) == 9
 
 
 def test_a_lost_ack_does_not_post_twice(tmp_path):
