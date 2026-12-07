@@ -209,7 +209,8 @@ class WorkOSBridge:
         self._loop: tasks.Loop | None = None
         self._last_ok = float("-inf")  # when the outbox was last polled successfully
         self._done: OrderedDict = OrderedDict()  # outbox ids already performed (ack may be retried)
-        self._undeliverable: OrderedDict = OrderedDict()  # id -> error: re-acked failed, not retried
+        # id -> error: re-acked failed, not retried
+        self._undeliverable: OrderedDict = OrderedDict()
         self._unregistered_logged = False
         self._channels_due = 0.0  # when the known channels are next reported (0: at the first tick)
         self._channels_dirty_at: float | None = None  # last guild channel change not yet reported

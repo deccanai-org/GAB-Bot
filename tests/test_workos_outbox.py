@@ -368,7 +368,8 @@ def test_a_closed_dm_is_acked_failed_once_and_not_retried(tmp_path):
 def test_a_closed_dm_behind_a_held_cursor_is_re_acked_without_another_send(tmp_path):
     user = User(closed=True)
     dm = item(5, "dm", {"discord_user_id": "7", "text": "x"})
-    api = Api(batch(dm, item(6, "mystery", {}), next_after="9"))  # the mystery item holds the cursor
+    # the mystery item holds the cursor
+    api = Api(batch(dm, item(6, "mystery", {}), next_after="9"))
     bridge = bridge_for(tmp_path, api, Bot(users={7: user}))
     poll(bridge)
     poll(bridge)
