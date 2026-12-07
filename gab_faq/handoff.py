@@ -125,17 +125,20 @@ class Handoff:
             await message.reply(GREETING, allowed_mentions=allowed_mentions())
             return True
         role = self._role(channel)
-        if unresolved == "unanswered" and is_small_talk(question):
-            return False  # "ok" / "thanks" is never a doubt
+        small_talk = unresolved == "unanswered" and is_small_talk(question)  # never a doubt
         if not mapped.get("faq_enabled", False):
-            if unresolved == "followup":
+            if unresolved == "followup" or small_talk:
                 return False
             return await self._hand_off(message, question, role, "not_enabled")
         try:
             answer = await self.a._answer(message, question, role)
         except Busy:
+            if small_talk:
+                return False
             return await self._hand_off(message, question, role, "faq_limit")
         if answer.outcome == "limited":  # model quota, per-minute cap, too long: post nothing
+            if small_talk:
+                return False
             return await self._hand_off(message, question, role, "faq_limit")
         if answer.needs_escalation:
             reason = "repeat" if answer.via == REPEAT_VIA else unresolved

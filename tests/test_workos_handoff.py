@@ -14,6 +14,7 @@ from gab_faq.contracts import Answer
 from gab_faq.handoff import Handoff
 from gab_faq.operations import Busy
 from gab_faq.replies import REPEAT_VIA
+from gab_faq.search import THANKS_REPLY
 from gab_faq.workos import WorkOSError
 from gab_faq.workos_bridge import WorkOSBridge
 
@@ -385,11 +386,23 @@ def test_plus_ones_are_ignored(tmp_path, text):
     assert not handled and env.client.doubts == [] and env.brain.calls == []
 
 
-def test_small_talk_is_never_handed_off(tmp_path):
-    for faq_enabled in (True, False):
-        env = setup(tmp_path, NEEDS_PERSON, faq_enabled=faq_enabled)
-        message, handled = ask(env, "ok")
-        assert not handled and env.client.doubts == [] and message.replies == []
+def test_small_talk_is_never_handed_off_when_faq_is_off(tmp_path):
+    env = setup(tmp_path, NEEDS_PERSON, faq_enabled=False)
+    message, handled = ask(env, "ok")
+    assert not handled and env.client.doubts == [] and message.replies == []
+
+
+def test_small_talk_with_faq_on_gets_the_small_talk_reply_not_a_doubt(tmp_path):
+    env = setup(tmp_path, Answer(THANKS_REPLY, "small_talk"))
+    message, handled = ask(env, "thanks")
+    assert handled and env.client.doubts == []
+    assert len(message.replies) == 1 and THANKS_REPLY in message.replies[0]
+
+
+def test_rate_limited_small_talk_is_not_a_doubt(tmp_path):
+    env = setup(tmp_path, Answer("", "limited"))
+    message, handled = ask(env, "thanks")
+    assert not handled and env.client.doubts == [] and message.replies == []
 
 
 def test_bot_and_webhook_messages_are_ignored(tmp_path):
