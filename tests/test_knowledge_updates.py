@@ -546,6 +546,7 @@ def test_an_unexpected_failure_in_a_button_is_reported_privately(tmp_path, monke
 def test_a_message_in_the_updates_channel_never_reaches_the_faq_answering():
     answerer = object.__new__(FaqAnswerer)
     answerer._handle = AsyncMock(return_value="answered")
+    answerer.topics = SimpleNamespace(observe=AsyncMock(return_value=False))
     answerer.updates = SimpleNamespace(handle=AsyncMock(return_value=True))
 
     async def go():
