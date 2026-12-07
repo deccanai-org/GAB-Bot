@@ -48,9 +48,10 @@ class Channel:
 
 class User:
     def __init__(self, closed=False):
-        self.closed, self.sent = closed, []
+        self.closed, self.sent, self.attempts = closed, [], 0
 
     async def send(self, text, **kwargs):
+        self.attempts += 1
         if self.closed:
             raise forbidden()
         self.sent.append((text, kwargs))
@@ -362,6 +363,17 @@ def test_a_closed_dm_is_acked_failed_once_and_not_retried(tmp_path):
     poll(bridge_for(tmp_path, api, Bot(users={7: User(closed=True)})))
     assert api.acks == [([], [{"id": 5, "error": "DMs closed"}])]
     assert TicketStore(tmp_path).cursor(CURSOR_KEY) == 9
+
+
+def test_a_closed_dm_behind_a_held_cursor_is_re_acked_without_another_send(tmp_path):
+    user = User(closed=True)
+    dm = item(5, "dm", {"discord_user_id": "7", "text": "x"})
+    api = Api(batch(dm, item(6, "mystery", {}), next_after="9"))  # the mystery item holds the cursor
+    bridge = bridge_for(tmp_path, api, Bot(users={7: user}))
+    poll(bridge)
+    poll(bridge)
+    assert user.attempts == 1
+    assert [f[0]["id"] for _, f in api.acks] == [5, 5] and all(e[0] == [] for e in api.acks)
 
 
 def test_a_lost_ack_does_not_post_twice(tmp_path):
