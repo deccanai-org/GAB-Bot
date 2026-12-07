@@ -342,6 +342,7 @@ class KnowledgeStore:
         self._db = db
         self.readonly = readonly
         self._lock = threading.RLock()
+        self._versions_denied_logged = False
         if not readonly:
             db.init_schema()
 
@@ -396,9 +397,19 @@ class KnowledgeStore:
         """FAQs the bot must answer from: status=current, body from the latest versions row
         when history exists (so a publish/rollback always wins over a stale documents.text)."""
         published = self.list_documents("current")
+        try:
+            latest_texts = {doc.name: self.latest_version_text(doc.name) for doc in published}
+        except Exception as exc:
+            # The bot's grants in docs/knowledge-admin.md leave out versions: serve documents.text.
+            if "permission denied" not in str(exc).lower():
+                raise
+            if not self._versions_denied_logged:
+                log.info("No SELECT on versions; serving documents.text")
+                self._versions_denied_logged = True
+            return published
         out: list[StoredDocument] = []
         for doc in published:
-            latest = self.latest_version_text(doc.name)
+            latest = latest_texts[doc.name]
             if latest is not None and latest != doc.text:
                 log.info(
                     "Using latest versions row for %s (documents.text was behind history)",
