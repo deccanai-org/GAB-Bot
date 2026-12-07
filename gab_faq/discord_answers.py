@@ -378,7 +378,7 @@ class FaqAnswerer:
     async def _staff_only(self, message, own, parent) -> bool:
         """Deliver a mapped project's question without consulting FAQ, models or repeat replies."""
         question = redact_secrets(strip_bot_call(message.content, self.bot.user, message.guild))
-        if not question:
+        if not question or is_small_talk(question):
             return False
         role = self.settings.discord.role_for_channel(*own, *parent)
         answer = Answer(

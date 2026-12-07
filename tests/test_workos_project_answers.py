@@ -52,6 +52,13 @@ def test_unapproved_project_skips_models_and_gab_contacts(tmp_path, approval):
     assert "sk-" not in client.doubts[0]["content"]
 
 
+def test_small_talk_in_an_unapproved_project_is_not_a_doubt(tmp_path):
+    answerer, guild, ch, client, bridge, brain, contact = setup(tmp_path, False)
+    message = question(ch.general, guild, "ok")
+    assert not handle(answerer, bridge, message)
+    assert message.replies == [] and client.doubts == [] and ch.unanswered.sent == []
+
+
 def test_approved_project_uses_configured_engine_outside_gab_scope(tmp_path):
     answerer, guild, ch, client, bridge, brain, _ = setup(tmp_path, True)
     assert handle(answerer, bridge, question(ch.general, guild, "which model?"))
