@@ -385,6 +385,13 @@ def test_plus_ones_are_ignored(tmp_path, text):
     assert not handled and env.client.doubts == [] and env.brain.calls == []
 
 
+def test_small_talk_is_never_handed_off(tmp_path):
+    for faq_enabled in (True, False):
+        env = setup(tmp_path, NEEDS_PERSON, faq_enabled=faq_enabled)
+        message, handled = ask(env, "ok")
+        assert not handled and env.client.doubts == [] and message.replies == []
+
+
 def test_bot_and_webhook_messages_are_ignored(tmp_path):
     env = setup(tmp_path, NEEDS_PERSON)
     message = Msg("payout?", env.ch.general, env.guild)

@@ -24,6 +24,7 @@ from .model_limits import answer_as_user
 from .operations import Busy
 from .redact import redact_secrets
 from .replies import REPEAT_VIA, format_reply, split_message
+from .search import is_small_talk
 from .sensitive import is_sensitive
 from .workos import WorkOSError
 from .workos_bridge import OutboxFailure, doubt_payload
@@ -124,6 +125,8 @@ class Handoff:
             await message.reply(GREETING, allowed_mentions=allowed_mentions())
             return True
         role = self._role(channel)
+        if unresolved == "unanswered" and is_small_talk(question):
+            return False  # "ok" / "thanks" is never a doubt
         if not mapped.get("faq_enabled", False):
             if unresolved == "followup":
                 return False
