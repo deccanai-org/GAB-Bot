@@ -46,7 +46,8 @@ def test_a_channel_added_with_the_button_answers_on_mention_and_never_unprompted
 
     answerer.updates.scope.add(str(ch.general.id), "general", "Rae (discord:9)")
     handled, message = ask(answerer, ch.general, guild)
-    assert handled is True and message.replies == ["Select Flash, then Model Locust."]
+    assert handled is True and len(message.replies) == 1
+    assert message.replies[0].startswith("Select Flash, then Model Locust.\n")  # then the footer
     assert brain.calls[-1][1] == "unknown"  # no special role: the shared FAQ, never QM-only text
 
     brain.calls.clear()
