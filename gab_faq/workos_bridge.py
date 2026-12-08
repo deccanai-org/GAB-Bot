@@ -42,6 +42,20 @@ OUTBOX_LIMIT = 50
 DISCORD_LIMIT = 2000
 CARD_FIELD = "Work OS"  # the embed field card_update writes
 KNOWN_CHANNELS_MAX = 500
+# What Gigi needs in a doubt channel; a missing one is reported to Work OS with a reinstall link.
+CHANNEL_PERMISSIONS = (
+    "view_channel",
+    "read_message_history",
+    "send_messages",
+    "embed_links",
+    "attach_files",
+    "create_public_threads",
+    "send_messages_in_threads",
+)
+# The reinstall link asks for these: the channel ones plus Manage Messages (moderation deletes).
+INSTALL_PERMISSIONS = discord.Permissions(
+    **dict.fromkeys(CHANNEL_PERMISSIONS + ("manage_messages",), True)
+).value
 KNOWN_CHANNELS_EVERY = 30 * 60  # seconds between reports of the channels this bot can see
 KNOWN_CHANNELS_DEBOUNCE = (
     10.0  # a burst of channel changes is reported once, this long after the last
@@ -82,6 +96,16 @@ def outbox_mentions(user_ids: list[str]) -> discord.AllowedMentions:
         users=[discord.Object(id=int(i)) for i in user_ids] or False,
         replied_user=False,
     )
+
+
+def missing_permissions(channel, me, kind: str) -> list[str]:
+    """CHANNEL_PERMISSIONS the bot lacks in a channel. In a forum people open the threads."""
+    have = channel.permissions_for(me)
+    return [
+        name
+        for name in CHANNEL_PERMISSIONS
+        if not getattr(have, name) and not (kind == "forum" and name == "create_public_threads")
+    ]
 
 
 async def doubt_thread(message):
@@ -715,15 +739,28 @@ class WorkOSBridge:
                 if kind is None or (me and not channel.permissions_for(me).view_channel):
                     continue
                 category = getattr(channel, "category", None)
-                rows.append(
-                    {
-                        "id": str(channel.id),
-                        "name": str(channel.name)[:100],
-                        "kind": kind,
-                        "parent": str(category.name)[:100] if category else None,
-                    }
-                )
+                row = {
+                    "id": str(channel.id),
+                    "name": str(channel.name)[:100],
+                    "kind": kind,
+                    "parent": str(category.name)[:100] if category else None,
+                }
+                if me and (missing := missing_permissions(channel, me, kind)):
+                    row["missing_permissions"] = missing
+                    if url := self.install_url():
+                        row["install_url"] = url
+                rows.append(row)
         return rows[:KNOWN_CHANNELS_MAX]
+
+    def install_url(self) -> str | None:
+        """Discord's add-to-server link for this bot with every permission it needs."""
+        app_id = getattr(self.bot, "application_id", None)
+        if not app_id:
+            return None
+        return (
+            f"https://discord.com/oauth2/authorize?client_id={app_id}"
+            f"&scope=bot%20applications.commands&permissions={INSTALL_PERMISSIONS}"
+        )
 
     async def channels_changed(self, *_) -> None:  # discord.py listeners must be coroutines
         """A guild channel was created, deleted or changed: report soon (see KNOWN_CHANNELS_DEBOUNCE)."""
@@ -764,7 +801,15 @@ class WorkOSBridge:
         if self._loop is None:
             self._loop = tasks.loop(seconds=self.settings.poll_seconds)(self.tick)
             self._loop.start()
-            for event in ("channel_create", "channel_delete", "channel_update"):
+            # Role changes cover a reinstall that grants the bot's role new permissions.
+            for event in (
+                "channel_create",
+                "channel_delete",
+                "channel_update",
+                "role_create",
+                "role_delete",
+                "role_update",
+            ):
                 if hasattr(self.bot, "add_listener"):
                     self.bot.add_listener(self.channels_changed, f"on_guild_{event}")
         log.info(
