@@ -23,7 +23,7 @@ OVERLAP_TOKENS = 50
 class Chunk:
     entry: Entry
     text: str  # what gets embedded
-    key: str  # sha256 of `text`: an embedding is reused while the text is unchanged
+    hash: str  # sha256 of `text`: an embedding is reused while the text is unchanged
     doc: str
     version_sha: str
     metadata: dict = field(default_factory=dict)
@@ -33,7 +33,7 @@ class Chunk:
         return self.entry.id
 
 
-def text_key(text: str) -> str:
+def text_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
@@ -118,7 +118,7 @@ def sections(body: str) -> list[tuple[str, str]]:
 def reference_chunks(doc: FaqDocument, version_sha: str = "") -> list[Chunk]:
     name = doc.path.name
     stem = name[:-3] if name.endswith(".md") else name
-    version_sha = version_sha or text_key(doc.body)
+    version_sha = version_sha or text_hash(doc.body)
     chunks: list[Chunk] = []
     for label, text in sections(doc.body):
         for piece in window(text):
@@ -146,7 +146,7 @@ def reference_chunks(doc: FaqDocument, version_sha: str = "") -> list[Chunk]:
             )
             embedded = f"{doc.title} - {title}\n{piece}" if label else f"{doc.title}\n{piece}"
             chunks.append(
-                Chunk(entry, embedded, text_key(embedded), name, version_sha, _meta(entry))
+                Chunk(entry, embedded, text_hash(embedded), name, version_sha, _meta(entry))
             )
     return chunks
 
@@ -161,11 +161,11 @@ def _meta(entry: Entry) -> dict:
 
 
 def faq_chunks(doc: FaqDocument, version_sha: str = "") -> list[Chunk]:
-    version_sha = version_sha or text_key(doc.body)
+    version_sha = version_sha or text_hash(doc.body)
     chunks = []
     for entry in split_entries(doc):
         text = f"{entry.section}: {entry.text}" if entry.section else entry.text
-        chunks.append(Chunk(entry, text, text_key(text), doc.path.name, version_sha, _meta(entry)))
+        chunks.append(Chunk(entry, text, text_hash(text), doc.path.name, version_sha, _meta(entry)))
     return chunks
 
 
