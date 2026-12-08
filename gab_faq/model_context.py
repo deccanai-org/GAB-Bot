@@ -30,6 +30,29 @@ def estimated_input_tokens(request):
     )
 
 
+# Candidates fetched for packing; the evidence token budget decides how many are sent.
+MAX_EVIDENCE_CANDIDATES = 12
+# Two chunks whose word sets overlap this much (Jaccard) are one piece of evidence: the same
+# paragraph pasted into two documents, or a re-uploaded copy of a file.
+DUPLICATE_OVERLAP = 0.9
+
+
+def entry_tokens(entry) -> int:
+    return math.ceil(len(entry_context([entry]).encode("utf-8")) / 3)
+
+
+def is_duplicate(entry, kept) -> bool:
+    """Only reference chunks are ever dropped as duplicates: FAQ entries are cited by ID."""
+    if "#c" not in entry.id:
+        return False
+    words = set(entry.body.lower().split())
+    for other in kept:
+        shared = set(other.body.lower().split())
+        if words and shared and len(words & shared) / len(words | shared) >= DUPLICATE_OVERLAP:
+            return True
+    return False
+
+
 def request_bytes(request: dict) -> bytes:
     return json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
@@ -85,7 +108,8 @@ def pack_entries(
 
     Priority, highest first: the rules prompt and the question (never cut), the best-matching entry
     together with every entry it requires (all or nothing: an exception is never dropped to fit),
-    then earlier conversation messages (oldest dropped first), then further matching entries.
+    then earlier conversation messages (oldest dropped first), then further matching entries while
+    they fit the evidence token budget (near-duplicates are skipped).
     Nothing is silently truncated: if the essential part cannot fit, PromptTooLong says so.
     `make_request(entries, history_messages)` builds the provider request.
     """
@@ -95,7 +119,9 @@ def pack_entries(
         )
     # A hidden credential's placeholder is not something to search the FAQ for.
     query = (retrieval_query or question).replace(REDACTED_SECRET, " ")
-    evidence = LocalRetriever(knowledge).retrieve(query, role, history, limits.retrieval_candidates)
+    evidence = LocalRetriever(knowledge).retrieve(
+        query, role, history, max(limits.retrieval_candidates, MAX_EVIDENCE_CANDIDATES)
+    )
     if evidence.problem:
         raise EvidenceConflict(evidence.problem)
     if not evidence.candidates and not allow_empty:
@@ -124,10 +150,17 @@ def pack_entries(
     if kept is None:
         raise PromptTooLong(ESSENTIAL_TOO_LONG)
     selected = dict(first)
+    spent = sum(entry_tokens(entry) for entry in selected.values())
     for extra in bundles[1:]:
+        new = {i: e for i, e in extra.items() if i not in selected}
+        if not new or all(is_duplicate(e, selected.values()) for e in new.values()):
+            continue
+        cost = sum(entry_tokens(e) for e in new.values())
+        if spent + cost > limits.evidence_token_budget:
+            continue
         proposed = {**selected, **extra}
         if fits(make_request(list(proposed.values()), kept), limits):
-            selected = proposed
+            selected, spent = proposed, spent + cost
     entries = list(selected.values())
     return make_request(entries, kept), entries
 

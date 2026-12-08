@@ -24,6 +24,8 @@ class ModelLimits:
     max_output_tokens: int = 300
     max_input_tokens: int = 2000
     retrieval_candidates: int = 6
+    # Evidence sent to the model is capped by this many (estimated) tokens, not by a fixed count.
+    evidence_token_budget: int = 1500
     provider_tokens_per_minute: int = 90000
     provider_queue_capacity: int = 16
     provider_max_wait_seconds: int = 3
@@ -47,6 +49,8 @@ class ModelLimits:
                 raise ValueError(f"model_limits.{item.name} must be a positive integer")
         if not 4000 <= self.max_prompt_bytes <= 64000:
             raise ValueError("max_prompt_bytes must be between 4000 and 64000")
+        if not 200 <= self.evidence_token_budget <= 8000:
+            raise ValueError("evidence_token_budget must be between 200 and 8000")
         if not 64 <= self.max_output_tokens <= 1024:
             raise ValueError("max_output_tokens must be between 64 and 1024")
         if not 1 <= self.provider_requests_per_minute <= 600:
