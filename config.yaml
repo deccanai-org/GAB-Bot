@@ -501,6 +501,7 @@ gab_faq:
     use_on_duty: true                # name Work OS's on-duty people on the card (no DM from this bot)
     outbox: true                     # perform Work OS's queued Discord actions
     disable_local_reminder_when_live: true   # skip the 60-minute reminder while the outbox is live
+    clock_commands: true             # /clockin /break /resume /clockout /oncall /rota; false once every project is on the Work OS app
 
   slack:
     # Slack uses channel IDs (e.g. C0123ABCD), not names.

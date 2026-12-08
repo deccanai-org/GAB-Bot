@@ -2,7 +2,6 @@
 process that reads uploaded PDFs (used by the Discord upload channel and the web app alike)."""
 
 import asyncio
-import base64
 import re
 import sys
 import time
@@ -23,15 +22,9 @@ from gab_faq.admin.pdf_import import (  # noqa: E402
 )
 from gab_faq.knowledge_store import SqliteKnowledgeStore  # noqa: E402
 
-from .test_admin import GUIDE_LINES, make_pdf  # noqa: E402
+from .test_admin import GUIDE_LINES, OAUTH, make_pdf, signed_in  # noqa: E402
 
-PASSWORD = "correct horse battery"
-AUTH = {"Authorization": "Basic " + base64.b64encode(f"pm:{PASSWORD}".encode()).decode()}
-
-
-@pytest.fixture(autouse=True)
-def fresh_limiter():
-    admin_app.FAILED_LOGINS.clear()
+AUTH = signed_in()
 
 
 def big_pdf(extra_bytes: int) -> bytes:
@@ -68,7 +61,7 @@ def served(tmp_path, store=None, limit=MAX_REQUEST_BYTES):
     """The admin app mounted at /admin on a plain root application (what a reverse proxy or a
     host application would do), next to an unrelated open /health route."""
     store = store or SqliteKnowledgeStore(tmp_path / "k.sqlite3")
-    sub = admin_app.create_app(store, "pm", PASSWORD, prefix="/admin", require_https=True)
+    sub = admin_app.create_app(store, OAUTH, prefix="/admin", require_https=True)
     root = web.Application(client_max_size=limit) if limit else web.Application()
 
     async def live(request):
@@ -106,7 +99,8 @@ def test_an_open_route_stays_open_and_the_mounted_app_sits_behind_a_login(tmp_pa
         async with TestClient(server) as client:
             for path in ("/health/live", "/health/ready"):
                 assert (await client.get(path)).status == 200  # as before: no login
-            assert (await client.get("/admin/")).status == 401
+            login = await client.get("/admin/", allow_redirects=False)
+            assert login.status == 303 and login.headers["Location"] == "/admin/login"
             assert (await authed(client, "/admin/")).status == 200
             for path in ("/", "/doc/x.md", "/upload", "/audit"):  # nothing at the root
                 assert (await authed(client, path)).status == 404
@@ -205,7 +199,7 @@ def test_https_is_required_except_through_a_loopback_port_forward():
     assert not is_secure(request(remote="10.0.0.5", proto="ftp"))
 
 
-def test_plain_http_from_another_machine_is_refused_before_the_password_is_checked(
+def test_plain_http_from_another_machine_is_refused_before_sign_in_is_checked(
     tmp_path, monkeypatch
 ):
     monkeypatch.setattr(admin_app, "LOOPBACK", set())  # as if the client were not local
@@ -302,7 +296,8 @@ def test_the_reader_process_gets_none_of_the_bots_secrets(tmp_path, monkeypatch)
     for name in (
         "DISCORD_TOKEN",
         "DASHSCOPE_API_KEY",
-        "GAB_ADMIN_PASSWORD",
+        "ADMIN_SESSION_SECRET",
+        "WORKOS_OAUTH_CLIENT_SECRET",
         "GAB_KNOWLEDGE_DB",
         "GAB_KNOWLEDGE_ADMIN_DB",
         "PGPASSWORD",
@@ -317,7 +312,15 @@ def test_the_reader_process_gets_none_of_the_bots_secrets(tmp_path, monkeypatch)
     )
     seen = extract_pages_isolated(b"%PDF-1.4", worker=script)[0]
     assert "PATH" in seen or "Path" in seen  # it does get what Python needs to start
-    for name in ("DISCORD_TOKEN", "DASHSCOPE", "PASSWORD", "KNOWLEDGE", "PGPASSWORD", "AWS_"):
+    for name in (
+        "DISCORD_TOKEN",
+        "DASHSCOPE",
+        "SESSION_SECRET",
+        "OAUTH_CLIENT_SECRET",
+        "KNOWLEDGE",
+        "PGPASSWORD",
+        "AWS_",
+    ):
         assert name not in seen, name
 
 

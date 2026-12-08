@@ -1,10 +1,12 @@
 """python -m gab_faq.admin: start the admin UI.
 
-    GAB_ADMIN_PASSWORD='a long password' python -m gab_faq.admin --import-builtin
+    python -m gab_faq.admin --import-builtin
 
-The password is read from the environment only (never a command-line argument). The UI listens on
+People sign in with their Work OS account. The sign-in settings are read from the environment only
+(never a command-line argument): WORKOS_OAUTH_CLIENT_ID, WORKOS_OAUTH_CLIENT_SECRET,
+ADMIN_SESSION_SECRET, ADMIN_PUBLIC_URL, WORKOS_API_BASE and WORKOS_APP_BASE. The UI listens on
 127.0.0.1 unless you pass --behind-tls-proxy, which says an HTTPS reverse proxy sits in front: the
-login is HTTP Basic, so it must never cross a network unencrypted.
+session cookie must never cross a network unencrypted.
 """
 
 from __future__ import annotations
@@ -19,11 +21,10 @@ from urllib.parse import urlsplit
 from aiohttp import web
 
 from ..knowledge_store import is_postgres_url, open_store, redact_location
-from .app import create_app
+from .app import create_app, load_oauth_config
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
-MIN_PASSWORD = 12
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -48,12 +49,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--behind-tls-proxy", action="store_true")
     args = parser.parse_args(argv)
 
-    password = os.environ.get("GAB_ADMIN_PASSWORD", "")
-    if len(password) < MIN_PASSWORD:
-        print(
-            f"Set GAB_ADMIN_PASSWORD (at least {MIN_PASSWORD} characters) in the environment.",
-            file=sys.stderr,
-        )
+    try:
+        oauth = load_oauth_config(os.environ)
+    except ValueError as error:
+        print(error, file=sys.stderr)
         return 2
     if args.host not in LOOPBACK and not args.behind_tls_proxy:
         print(
@@ -82,9 +81,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.import_builtin:
         imported = store.import_directory(args.builtin, actor="import")
         logging.info("Imported %d built-in documents", len(imported))
-    app = create_app(
-        store, os.environ.get("GAB_ADMIN_USER", "pm"), password, baked_dir=args.builtin
-    )
+    app = create_app(store, oauth, baked_dir=args.builtin)
     logging.info("Knowledge database: %s", redact_location(args.store))
     web.run_app(app, host=args.host, port=args.port, print=None)
     return 0

@@ -1,7 +1,6 @@
 """The admin UI: sign-in, upload -> draft -> publish -> bot, archive and delete, and PDF drafting."""
 
 import asyncio
-import base64
 from datetime import date
 
 import pytest
@@ -29,7 +28,22 @@ from gab_faq.knowledge_store import (  # noqa: E402
 )
 from gab_faq.search import split_entries  # noqa: E402
 
-USER, PASSWORD = "pm", "correct horse battery"
+OAUTH = admin_app.OAuthConfig(
+    client_id="gab-admin",
+    client_secret="client-secret-for-tests",
+    signing_key="k" * 40,
+    public_url="http://127.0.0.1",
+    api_base="http://workos.invalid",
+    app_base="http://workos.invalid",
+)
+PERSON = {"sub": "u-1", "name": "Asha Rao", "email": "asha@example.com"}
+AUDIT_NAME = "Asha Rao <asha@example.com>"
+
+
+def signed_in(oauth=OAUTH, **person) -> dict:
+    """The Cookie header of someone who has signed in (what /auth/callback would have set)."""
+    token = admin_app.session_token(oauth, **{**PERSON, **person})
+    return {"Cookie": f"{admin_app.SESSION_COOKIE}={token}"}
 
 
 def make_pdf(lines: list[str]) -> bytes:
@@ -70,12 +84,7 @@ GUIDE_LINES = [
     "Ask the QM in the channel.",
 ]
 
-AUTH = {"Authorization": "Basic " + base64.b64encode(f"{USER}:{PASSWORD}".encode()).decode()}
-
-
-@pytest.fixture(autouse=True)
-def fresh_limiter():
-    admin_app.FAILED_LOGINS.clear()
+AUTH = signed_in()
 
 
 class Session:
@@ -103,7 +112,7 @@ class Session:
 def run_app(tmp_path, scenario, baked=None):
     async def main():
         store = SqliteKnowledgeStore(tmp_path / "k.sqlite3")
-        app = admin_app.create_app(store, USER, PASSWORD, baked_dir=baked)
+        app = admin_app.create_app(store, OAUTH, baked_dir=baked)
         async with TestClient(TestServer(app)) as client:
             await scenario(Session(client), store)
 
@@ -115,24 +124,15 @@ def location(response):
 
 
 # ---- access control --------------------------------------------------------------------------
-def test_everything_needs_the_password(tmp_path):
+def test_everything_needs_a_signed_in_person(tmp_path):
     async def scenario(session, store):
-        for path in ("/", "/audit", "/doc/x.md", "/pdf/" + "0" * 64) * 3:
-            assert (await session.client.get(path)).status == 401  # the browser's first visit
-        assert (await session.get("/")).status == 200  # which must not lock the PM out
-        wrong = {"Authorization": "Basic " + base64.b64encode(b"pm:nope").decode()}
-        assert (await session.client.get("/", headers=wrong)).status == 401
+        for path in ("/", "/audit", "/doc/x.md", "/pdf/" + "0" * 64):
+            response = await session.client.get(path, allow_redirects=False)
+            assert response.status == 303 and response.headers["Location"] == "/login"
         assert (await session.get("/")).status == 200
-
-    run_app(tmp_path, scenario)
-
-
-def test_repeated_wrong_passwords_are_throttled(tmp_path):
-    async def scenario(session, store):
-        wrong = {"Authorization": "Basic " + base64.b64encode(b"pm:nope").decode()}
-        codes = [(await session.client.get("/", headers=wrong)).status for _ in range(7)]
-        assert codes[:5] == [401] * 5 and codes[5:] == [429, 429]
-        assert (await session.get("/")).status == 429  # even the right password waits
+        forged = {"Cookie": f"{admin_app.SESSION_COOKIE}=e30.AAAA"}
+        response = await session.client.get("/", headers=forged, allow_redirects=False)
+        assert response.status == 303
 
     run_app(tmp_path, scenario)
 

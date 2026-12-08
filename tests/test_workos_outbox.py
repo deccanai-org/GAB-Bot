@@ -48,9 +48,10 @@ class Channel:
 
 class User:
     def __init__(self, closed=False):
-        self.closed, self.sent = closed, []
+        self.closed, self.sent, self.attempts = closed, [], 0
 
     async def send(self, text, **kwargs):
+        self.attempts += 1
         if self.closed:
             raise forbidden()
         self.sent.append((text, kwargs))
@@ -97,10 +98,13 @@ class Api:
             raise WorkOSError("ack failed")
         self.acks.append((delivered, failed))
 
-    async def known_channels(self, channels):
+    async def known_channels(self, channels, bot_user_id=None):
         if self.known_fails:
             raise self.known_fails.pop(0)
         self.known.append(channels)
+
+    async def categories(self):
+        return {"projects": []}
 
     async def channels(self):
         if isinstance(self.channel_rows, Exception):
@@ -349,9 +353,28 @@ def test_cursor_persists_across_restarts_and_is_sent_on_the_next_poll(tmp_path):
 
 
 def test_cursor_does_not_move_past_a_failed_item(tmp_path):
+    api = Api(batch(item(5, "mystery", {}), next_after="9"))
+    poll(bridge_for(tmp_path, api, Bot()))
+    assert TicketStore(tmp_path).cursor(CURSOR_KEY) is None
+
+
+def test_a_closed_dm_is_acked_failed_once_and_not_retried(tmp_path):
     api = Api(batch(item(5, "dm", {"discord_user_id": "7", "text": "x"}), next_after="9"))
     poll(bridge_for(tmp_path, api, Bot(users={7: User(closed=True)})))
-    assert TicketStore(tmp_path).cursor(CURSOR_KEY) is None
+    assert api.acks == [([], [{"id": 5, "error": "DMs closed"}])]
+    assert TicketStore(tmp_path).cursor(CURSOR_KEY) == 9
+
+
+def test_a_closed_dm_behind_a_held_cursor_is_re_acked_without_another_send(tmp_path):
+    user = User(closed=True)
+    dm = item(5, "dm", {"discord_user_id": "7", "text": "x"})
+    # the mystery item holds the cursor
+    api = Api(batch(dm, item(6, "mystery", {}), next_after="9"))
+    bridge = bridge_for(tmp_path, api, Bot(users={7: user}))
+    poll(bridge)
+    poll(bridge)
+    assert user.attempts == 1
+    assert [f[0]["id"] for _, f in api.acks] == [5, 5] and all(e[0] == [] for e in api.acks)
 
 
 def test_a_lost_ack_does_not_post_twice(tmp_path):
@@ -550,7 +573,7 @@ def test_channel_changes_are_debounced_into_one_report(tmp_path, monkeypatch):
     run(bridge.report_channels_if_due())
     for _ in range(3):  # a burst: create, update, update
         clock.now += 2
-        bridge.channels_changed(object())
+        run(bridge.channels_changed(object()))
     run(bridge.report_channels_if_due())
     assert len(api.known) == 1  # still inside the debounce window
     clock.now += 10
@@ -580,3 +603,12 @@ def test_listeners_for_channel_create_delete_and_update_are_registered(tmp_path)
         "on_guild_channel_delete",
         "on_guild_channel_update",
     ]
+
+
+def test_channel_change_listener_is_a_coroutine():
+    """discord.py's add_listener refuses plain functions, which crashed the bot at start."""
+    import inspect
+
+    from gab_faq.workos_bridge import WorkOSBridge
+
+    assert inspect.iscoroutinefunction(WorkOSBridge.channels_changed)

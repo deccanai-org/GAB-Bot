@@ -64,7 +64,7 @@ def main() -> int:
         print("Qwen is not enabled for questions (engine/external_questions_approved).")
         return 2
     if not settings.dashscope_api_key_set:
-        print("DASHSCOPE_API_KEY is not set.")
+        print("GIGI_LLM_API_KEY / DASHSCOPE_API_KEY is not set.")
         return 2
     os.environ["GAB_LOG_MODEL_OUTPUT"] = "1"  # raw replies of REJECTED answers, this process only
     capture = Capture()

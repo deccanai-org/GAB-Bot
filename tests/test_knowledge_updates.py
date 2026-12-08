@@ -548,6 +548,7 @@ def test_a_message_in_the_updates_channel_never_reaches_the_faq_answering():
     answerer = object.__new__(FaqAnswerer)
     answerer._handle = AsyncMock(return_value="answered")
     answerer.topics = SimpleNamespace(observe=AsyncMock(return_value=False))
+    answerer.workos = None
     answerer.updates = SimpleNamespace(handle=AsyncMock(return_value=True))
 
     async def go():

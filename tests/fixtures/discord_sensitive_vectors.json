@@ -1,0 +1,162 @@
+[
+ {
+  "text": "my card 4111 1111 1111 1111 exp 12/29",
+  "kinds": [
+   "card_number"
+  ]
+ },
+ {
+  "text": "4111 1111 1111 1112",
+  "kinds": []
+ },
+ {
+  "text": "aadhaar 2345 6789 0124",
+  "kinds": [
+   "aadhaar"
+  ]
+ },
+ {
+  "text": "234567890125",
+  "kinds": []
+ },
+ {
+  "text": "my account number is 50100234567890",
+  "kinds": [
+   "bank_account"
+  ]
+ },
+ {
+  "text": "task 50100234567890 failed",
+  "kinds": []
+ },
+ {
+  "text": "call me on 9876543210",
+  "kinds": []
+ },
+ {
+  "text": "IFSC HDFC0001234",
+  "kinds": [
+   "ifsc"
+  ]
+ },
+ {
+  "text": "pay to 9876543210@ybl",
+  "kinds": [
+   "upi"
+  ]
+ },
+ {
+  "text": "mail me at jay@example.com",
+  "kinds": []
+ },
+ {
+  "text": "PAN ABCPE1234F",
+  "kinds": [
+   "pan"
+  ]
+ },
+ {
+  "text": "password: hunter22",
+  "kinds": [
+   "password"
+  ]
+ },
+ {
+  "text": "OTP is 482913",
+  "kinds": [
+   "otp"
+  ]
+ },
+ {
+  "text": "batch 14 task 4821 reset",
+  "kinds": []
+ },
+ {
+  "text": "card 4111 1111 1111 1111 123",
+  "kinds": [
+   "card_number"
+  ]
+ },
+ {
+  "text": "aadhaar 2345 67890124",
+  "kinds": []
+ },
+ {
+  "text": "account 2345 6789 0124 5",
+  "kinds": [
+   "aadhaar"
+  ]
+ },
+ {
+  "text": "account routing 021000021",
+  "kinds": [
+   "us_routing"
+  ]
+ },
+ {
+  "text": "bank account IBAN GB82WEST12345698765432",
+  "kinds": [
+   "iban"
+  ]
+ },
+ {
+  "text": "ssn 123456789 bank",
+  "kinds": [
+   "ssn"
+  ]
+ },
+ {
+  "text": "license MH1220110012345 account",
+  "kinds": [
+   "driving_licence"
+  ]
+ },
+ {
+  "text": "my password is not working",
+  "kinds": []
+ },
+ {
+  "text": "OTP is not coming",
+  "kinds": []
+ },
+ {
+  "text": "the otp - did not arrive",
+  "kinds": []
+ },
+ {
+  "text": "my pin-code is 560001",
+  "kinds": []
+ },
+ {
+  "text": "pincode is 560001",
+  "kinds": []
+ },
+ {
+  "text": "pin code is 560001",
+  "kinds": []
+ },
+ {
+  "text": "pin is 4321",
+  "kinds": [
+   "password"
+  ]
+ },
+ {
+  "text": "password: abc123",
+  "kinds": [
+   "password"
+  ]
+ },
+ {
+  "text": "npm install react@latest",
+  "kinds": []
+ },
+ {
+  "text": "spin is fine",
+  "kinds": []
+ },
+ {
+  "text": "opinion is clear",
+  "kinds": []
+ }
+]

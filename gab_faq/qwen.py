@@ -29,7 +29,15 @@ from contextlib import contextmanager, nullcontext
 
 import httpx
 
-from .config import QWEN_MODEL
+from .config import (
+    DASHSCOPE_ENDPOINT,
+    QWEN_MODEL,
+    is_dashscope,
+    llm_api_key,
+    llm_endpoint,
+    llm_headers,
+    llm_model_override,
+)
 from .contracts import Answer
 from .conversation import assert_no_tools
 from .grounding import (
@@ -61,7 +69,7 @@ from .redact import clean_untrusted, scrub_mentions
 from .retrieval import LocalRetriever, is_gab_question, targeted_query
 
 log = logging.getLogger(__name__)
-ENDPOINT = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions"
+ENDPOINT = DASHSCOPE_ENDPOINT  # default; GIGI_LLM_ENDPOINT overrides it (config.llm_endpoint)
 MODEL = QWEN_MODEL
 # Reasoning is discarded, bounded separately from the final JSON reply.
 MAX_REASONING_BYTES = 16384
@@ -180,6 +188,7 @@ class Qwen:
         knowledge,
         *,
         model=MODEL,
+        endpoint=None,
         limits=None,
         max_history_messages=4,
         client=None,
@@ -192,10 +201,11 @@ class Qwen:
         local_answers=True,
         sleep=time.sleep,
     ):
-        if model != MODEL:
+        if model != MODEL and model != llm_model_override():
             raise ValueError(f"Qwen requires model {MODEL!r}")
         self.knowledge = knowledge
         self.model = model
+        self.endpoint = endpoint or llm_endpoint()
         self.limits = limits or ModelLimits()
         self.gate = gate or SharedProviderQuota(self.limits, quota_path)
         self.external_questions_approved = external_questions_approved
@@ -234,25 +244,24 @@ class Qwen:
                 + (entry_context(entries) if entries else NO_ENTRIES_NOTE)
                 + "\n</faq>"
             )
-            return assert_no_tools(
-                {
-                    "model": self.model,
-                    "messages": [
-                        {"role": "system", "content": system},
-                        *history_messages,
-                        {
-                            "role": "user",
-                            "content": f"<asker_role>{role}</asker_role>\n<question>{question}</question>",
-                        },
-                    ],
-                    "max_tokens": self.limits.max_output_tokens,
-                    "temperature": 0,  # the same question should select the same entries
-                    "enable_thinking": self.enable_thinking,
-                    "modalities": ["text"],
-                    "stream": True,
-                    "stream_options": {"include_usage": True},
-                }
-            )
+            body = {
+                "model": self.model,
+                "messages": [
+                    {"role": "system", "content": system},
+                    *history_messages,
+                    {
+                        "role": "user",
+                        "content": f"<asker_role>{role}</asker_role>\n<question>{question}</question>",
+                    },
+                ],
+                "max_tokens": self.limits.max_output_tokens,
+                "temperature": 0,  # the same question should select the same entries
+                "stream": True,
+                "stream_options": {"include_usage": True},
+            }
+            if is_dashscope(self.endpoint):
+                body.update(enable_thinking=self.enable_thinking, modalities=["text"])
+            return assert_no_tools(body)
 
         return pack_entries(
             self.knowledge,
@@ -379,10 +388,10 @@ class Qwen:
                 "Qwen disabled: external processing of questions is not approved",
                 "needs_human",
             )
-        if not os.environ.get("DASHSCOPE_API_KEY", "").strip():
+        if not llm_api_key():
             return (
                 "The model API key is not configured. Please contact the team.",
-                "Qwen unavailable: DASHSCOPE_API_KEY is not set",
+                "Qwen unavailable: neither GIGI_LLM_API_KEY nor DASHSCOPE_API_KEY is set",
                 "error",
             )
         return None
@@ -439,11 +448,8 @@ class Qwen:
                     client_context as client,
                     client.stream(
                         "POST",
-                        ENDPOINT,
-                        headers={
-                            "Authorization": f"Bearer {key}",
-                            "Content-Type": "application/json",
-                        },
+                        self.endpoint,
+                        headers=llm_headers(self.endpoint, key),
                         content=request_bytes(request),
                         timeout=httpx.Timeout(min(10, remaining), connect=min(5, remaining)),
                         follow_redirects=False,
@@ -511,7 +517,7 @@ class Qwen:
                 escalation_reason="external processing is not approved for this question or its sources",
                 via="qwen: processing approval",
             )
-        key = os.environ.get("DASHSCOPE_API_KEY", "").strip()
+        key = llm_api_key()
         if not key:
             return Answer(
                 "The model API key is not configured. Please contact the team.", "error", via="qwen"

@@ -495,6 +495,23 @@ class KnowledgeStore:
     def validate(self, name: str, text: str) -> Validation:
         return validate_document(name, text, self.entry_ids_of_current(except_name=name))
 
+    # ---- admin sign-in sessions ------------------------------------------------------------------
+    def session_version(self, person: str) -> int:
+        """The current session version of an admin (Work OS `sub`); 0 until they first sign out."""
+        with self._lock:
+            rows = self._db.execute("SELECT value FROM meta WHERE key=?", (f"session:{person}",))
+            return int(rows[0]["value"]) if rows else 0
+
+    def end_sessions(self, person: str) -> None:
+        """Sign an admin out everywhere: every session cookie issued before stops working."""
+        self._writable()
+        with self._lock, self._tx():
+            self._db.execute(
+                "INSERT INTO meta(key, value) VALUES(?, 1)"
+                " ON CONFLICT(key) DO UPDATE SET value = meta.value + 1",
+                (f"session:{person}",),
+            )
+
     # ---- writing (admin UI only) ---------------------------------------------------------------
     def _writable(self) -> None:
         if self.readonly:

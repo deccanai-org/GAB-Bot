@@ -23,6 +23,7 @@ from .discord_common import readable_channels as readable_channels
 from .discord_common import strip_mentions as strip_mentions
 from .engine import build_engine, describe
 from .followup import Followup, card_footer
+from .handoff import Handoff
 from .knowledge import build_knowledge
 from .knowledge_updates import build_knowledge_updates
 from .model_limits import answer_as_user
@@ -32,6 +33,7 @@ from .repeats import RepeatTracker
 from .replies import DEFAULT_ANNOUNCEMENTS, REPEAT_VIA, QuestionLog, format_reply, split_message
 from .routing import classify, hint_for
 from .search import is_small_talk
+from .sensitive import is_sensitive
 from .topics import TopicTracker
 from .workos_bridge import build_workos
 
@@ -151,6 +153,10 @@ class FaqAnswerer:
             bot, settings, self.followup.tickets, getattr(bot, "metrics", None)
         )
         self.followup.workos = self.workos
+        # Channels Work OS marked `role: handoff` (handoff.py).
+        self.handoff = Handoff(self)
+        if self.workos:
+            self.workos.handoff = self.handoff
         # The PM's private upload channel (None unless switched on in config.yaml).
         self.updates = build_knowledge_updates(bot, settings)
         self.repeats = RepeatTracker(settings.repeat_limit)
@@ -170,6 +176,8 @@ class FaqAnswerer:
     async def start(self) -> None:
         """Called during application setup."""
         await self.followup.start()
+        if self.workos:
+            self.handoff.start()
         if self.updates:
             await self.updates.start()
 
@@ -178,7 +186,9 @@ class FaqAnswerer:
         problem here must not stop the rest of the bot."""
         # Collect staff-only topics (throttle, payment, reset...) into the tracker channel, whether
         # or not the bot is asked. Never raises.
-        await self.topics.observe(message)
+        # Not in channels handed to the Work OS app: it owns their topics.
+        if not (self.workos and self.workos.is_handoff(message.channel)):
+            await self.topics.observe(message)
         try:
             # Everything said in the staff updates channel belongs to it, never to the FAQ.
             if self.updates and await self.updates.handle(message):
@@ -196,6 +206,8 @@ class FaqAnswerer:
         own, parent = channel_keys(channel)
         platform = self.settings.discord
         mapped = self.workos.doubt_channel(channel) if self.workos else None
+        if mapped and mapped.get("role") == "handoff":
+            return await self.handoff.handle(message, mapped)
         if mapped and not mapped.get("faq_enabled", False):
             # A thread starter is the question; later replies belong to the existing doubt.
             if is_thread and message.id != channel.id:
@@ -227,12 +239,23 @@ class FaqAnswerer:
             return True
 
         role = platform.role_for_channel(*own, *parent)
+        try:
+            answer = await self._answer(message, question, role)
+        except Busy as error:
+            await message.reply(str(error), allowed_mentions=allowed_mentions())
+            return False
+        return await self._deliver(message, question, role, answer)
+
+    async def _answer(self, message, question: str, role: str, repeats: bool = True) -> Answer:
+        """The answer to `question` (repeat limit, then the engine). Raises Busy when the asker hit
+        the per-user limit or the bot is full; model errors and timeouts become escalations."""
+        channel = message.channel
         # The same person asking the same question again and again: answered the first times,
         # then flagged once to the team instead of answered (repeats.py).
         answer = None
         repeat = (
             None
-            if is_small_talk(question)
+            if is_small_talk(question) or not repeats
             else self.repeats.reply(self.repeats.record(str(message.author.id), question))
         )
         if repeat is not None:
@@ -259,9 +282,8 @@ class FaqAnswerer:
                         user=str(message.author.id),
                         conversation=f"{channel.id}:{message.author.id}",
                     )
-                except Busy as error:
-                    await message.reply(str(error), allowed_mentions=allowed_mentions())
-                    return False
+                except Busy:
+                    raise
                 except TimeoutError:
                     answer = Answer(
                         "I couldn't finish the FAQ lookup in time. A team member can help.",
@@ -281,6 +303,11 @@ class FaqAnswerer:
                         escalation_reason="answering failed unexpectedly",
                     )
         self._ensure_route(answer, question)
+        return answer
+
+    async def _deliver(self, message, question: str, role: str, answer: Answer) -> bool:
+        channel = message.channel
+        platform = self.settings.discord
         question = redact_secrets(question)
         delivery_failed = answer.needs_escalation and not await self._post_unanswered(
             message, question, role, answer
@@ -351,7 +378,7 @@ class FaqAnswerer:
     async def _staff_only(self, message, own, parent) -> bool:
         """Deliver a mapped project's question without consulting FAQ, models or repeat replies."""
         question = redact_secrets(strip_bot_call(message.content, self.bot.user, message.guild))
-        if not question:
+        if not question or is_small_talk(question):
             return False
         role = self.settings.discord.role_for_channel(*own, *parent)
         answer = Answer(
@@ -413,7 +440,11 @@ class FaqAnswerer:
                     break
                 earlier.insert(0, parent)
                 ref = parent.reference
-        earlier = [m for m in earlier if getattr(m.author, "id", None) in allowed_authors][-limit:]
+        earlier = [m for m in earlier if getattr(m.author, "id", None) in allowed_authors]
+        if self.workos and self.workos.is_handoff(message.channel):
+            # The Work OS app removes these; until it has, they never reach the model.
+            earlier = [m for m in earlier if not is_sensitive(m.content)]
+        earlier = earlier[-limit:]
         return [
             {
                 "role": "assistant" if m.author == self.bot.user else "user",
@@ -426,10 +457,16 @@ class FaqAnswerer:
         return find_text_channel(guild, self.settings.discord.unanswered_channel)
 
     async def escalate(
-        self, question_message: discord.Message, bot_reply: str, reason: str
+        self,
+        question_message: discord.Message,
+        bot_reply: str,
+        reason: str,
+        answer_message_id=None,
     ) -> bool:
         """Hand a question the bot already replied to over to the team (the asker clicked
         "Didn't help? Ask a person")."""
+        if self.workos and self.workos.is_handoff(question_message.channel):
+            return await self.handoff.ask_person(question_message, bot_reply, answer_message_id)
         own, parent = channel_keys(question_message.channel)
         role = self.settings.discord.role_for_channel(*own, *parent)
         question = redact_secrets(
@@ -526,6 +563,9 @@ class FaqAnswerer:
                         content=question,
                         ai_attempt="" if answer.via == "staff_only" else answer.text,
                         lane=answer.route,
+                        classification=workos.classification(
+                            message.channel, question, answer.suggested_route
+                        ),
                         source="gigi_card",
                         raised_at=message.created_at,
                         card=posted,
@@ -569,7 +609,8 @@ def _setup(bot: discord.Client, config_path=None) -> FaqAnswerer | None:
         return None
     if settings.engine == "qwen" and not settings.dashscope_api_key_set:
         log.warning(
-            "[FAQ] Answering is OFF: Qwen requires DASHSCOPE_API_KEY; no provider fallback is used"
+            "[FAQ] Answering is OFF: Qwen requires DASHSCOPE_API_KEY (or GIGI_LLM_API_KEY); "
+            "no provider fallback is used"
         )
         return None
     knowledge = build_knowledge(settings)
@@ -588,12 +629,21 @@ def _setup(bot: discord.Client, config_path=None) -> FaqAnswerer | None:
         d.unanswered_channel or "nowhere (log file only)",
     )
     answerer = FaqAnswerer(bot, settings, brain, question_log)
-    if settings.support.enabled and getattr(bot, "tree", None) is not None:
+    register_commands(bot, settings, answerer)
+    return answerer
+
+
+def register_commands(bot, settings: Settings, answerer: FaqAnswerer) -> None:
+    """Slash commands: support requests, and the Work OS clock and duty commands unless
+    gab_faq.workos.clock_commands is false (the Work OS app then registers the same names)."""
+    tree = getattr(bot, "tree", None)
+    if tree is None:
+        return
+    if settings.support.enabled:
         from .support import SupportDesk  # imported here: support.py uses this module's helpers
 
-        SupportDesk(bot, settings, question_log, workos=answerer.workos).register(bot.tree)
-    if answerer.workos and getattr(bot, "tree", None) is not None:
+        SupportDesk(bot, settings, answerer.question_log, workos=answerer.workos).register(tree)
+    if answerer.workos and settings.workos.clock_commands:
         from .clock import ClockDesk  # only exists while the Work OS integration is on
 
-        ClockDesk(bot, answerer.workos).register(bot.tree)
-    return answerer
+        ClockDesk(bot, answerer.workos).register(tree)

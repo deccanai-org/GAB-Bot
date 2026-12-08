@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .config import Settings
+from .config import DASHSCOPE_ENDPOINT, QWEN_MODEL, Settings, llm_host
 from .knowledge import KnowledgeBase
 from .model_limits import ModelQuota
 
@@ -29,6 +29,7 @@ def _build_inner(settings: Settings, knowledge: KnowledgeBase):
         return Qwen(
             knowledge,
             model=settings.model,
+            endpoint=settings.llm_endpoint,
             limits=settings.model_limits,
             max_history_messages=settings.max_history_messages,
             quota_path=settings.provider_usage_path,
@@ -45,5 +46,7 @@ def _build_inner(settings: Settings, knowledge: KnowledgeBase):
 
 def describe(settings: Settings) -> str:
     if settings.engine == "qwen":
-        return "Alibaba Qwen3-Omni-Flash (Singapore, text only)"
+        if settings.llm_endpoint == DASHSCOPE_ENDPOINT and settings.model == QWEN_MODEL:
+            return "Alibaba Qwen3-Omni-Flash (Singapore, text only)"
+        return f"{settings.model} via {llm_host(settings.llm_endpoint)}"
     return f"Local FAQ search ({settings.search.model})"

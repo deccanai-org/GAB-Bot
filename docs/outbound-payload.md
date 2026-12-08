@@ -20,10 +20,10 @@ person instead.
 ## Destination
 
 `POST https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions`, TLS verified, no
-redirects followed.
+redirects followed. `GIGI_LLM_ENDPOINT` replaces this URL (HTTPS only; dev and test runs).
 
-HTTP headers: `Authorization: Bearer <DASHSCOPE_API_KEY>` and `Content-Type: application/json`.
-The key is never placed in the body.
+HTTP headers: `Authorization: Bearer <DASHSCOPE_API_KEY>` (or `GIGI_LLM_API_KEY` when set) and
+`Content-Type: application/json`. The key is never placed in the body.
 
 ## Body: the complete list of fields
 
@@ -36,8 +36,8 @@ fails if a field is added or removed without updating this page.
 | `messages` | See below. |
 | `max_tokens` | `model_limits.max_output_tokens` (1,024) |
 | `temperature` | `0` |
-| `enable_thinking` | `gab_faq.enable_thinking` (`true` in the project configuration) |
-| `modalities` | `["text"]` |
+| `enable_thinking` | `gab_faq.enable_thinking` (`true` in the project configuration); DashScope hosts only |
+| `modalities` | `["text"]`; DashScope hosts only |
 | `stream` | `true` |
 | `stream_options` | `{"include_usage": true}` (token counts for cost accounting) |
 

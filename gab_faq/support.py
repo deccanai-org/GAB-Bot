@@ -255,6 +255,9 @@ class SupportDesk:
     async def _submit(
         self, interaction, kind: str, title: str, route: str, fields: dict, attachments: list
     ) -> None:
+        if self.workos and self.workos.is_handoff(interaction.channel):
+            await self._hand_off(interaction, kind, title, route, fields, attachments)
+            return
         contact = self.support.contact(route)
         target = self._requests_channel(interaction.guild)
         if target is None:
@@ -341,6 +344,11 @@ class SupportDesk:
                 lane=route,
                 source="throttle_request" if kind == "throttle" else "task_issue",
                 raised_at=interaction.created_at,
+                classification=self.workos.classification(
+                    interaction.channel,
+                    "\n".join(f"{name}: {value}" for name, value in fields.items()),
+                    "throttle" if kind == "throttle" else route,
+                ),
                 card=posted,
                 title=title,
             )
@@ -373,6 +381,40 @@ class SupportDesk:
             "They'll follow up with you.",
             ephemeral=True,
         )
+
+    async def _hand_off(
+        self, interaction, kind: str, title: str, route: str, fields: dict, attachments: list
+    ) -> None:
+        """A channel handed to the Work OS app: the request becomes a doubt there (no staff card,
+        no DM to a contact); the asker gets the ticket id privately."""
+        lines = [f"{name}: {value}" for name, value in fields.items()]
+        lines += [f"Attachment: {a.filename} {getattr(a, 'url', '')}".strip() for a in attachments]
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        text = await self.workos.handoff.support_command(
+            interaction, kind=kind, title=title, route=route, content="\n".join(lines)
+        )
+        if text is None:
+            await interaction.followup.send(
+                "Sorry, I couldn't send that to the team right now. Please try again in a minute.",
+                ephemeral=True,
+            )
+            return
+        self._last_request[(kind, interaction.user.id)] = self.clock()
+        own, parent = channel_keys(interaction.channel)
+        try:
+            await asyncio.to_thread(
+                self.question_log.record_request,
+                kind=kind,
+                channel=str(getattr(interaction.channel, "id", "")),
+                user=str(interaction.user.id),
+                role=self.settings.discord.role_for_channel(*own, *parent),
+                route=route,
+                fields=fields,
+                attachments=[a.filename for a in attachments],
+            )
+        except OSError:
+            log.exception("[FAQ] Support request handed off but could not be logged")
+        await interaction.followup.send(text, ephemeral=True)
 
     @staticmethod
     async def _private(interaction, text: str) -> None:

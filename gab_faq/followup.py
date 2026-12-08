@@ -520,8 +520,6 @@ class Followup:
             embed=embed, view=self.card_view(doubt_id, answered=True)
         )
         await asyncio.to_thread(self.tickets.status, card.channel_id, card.message_id, "answered")
-        if self.workos:
-            self.workos.event(doubt_id, "resolved", interaction.user.id)
 
     async def on_card_event(self, interaction: discord.Interaction, kind: str, done: str) -> None:
         """Claim / Can't answer: tell Work OS who pressed it (the presser's Discord id)."""
@@ -587,11 +585,14 @@ class Followup:
                 )
                 return
             delivered = await self.answerer.escalate(
-                question, reply.content, reason="the asker said the FAQ answer didn't help"
+                question,
+                reply.content,
+                reason="the asker said the FAQ answer didn't help",
+                answer_message_id=reply.id,
             )
             if not delivered:
                 await interaction.followup.send(
-                    "I couldn't send your question to the team. Please try this button again or contact the team directly.",
+                    "I couldn't send your question just now. Please try this button again in a moment.",
                     ephemeral=True,
                 )
                 return
@@ -604,6 +605,10 @@ class Followup:
                 log.warning(
                     "[FAQ] Question %s delivered, but could not update its button", question.id
                 )
+            handoff = self.workos is not None and self.workos.is_handoff(question.channel)
             await interaction.followup.send(
-                "Thanks, I've passed your question to the team.", ephemeral=True
+                "Sent to the team. They'll reply here."
+                if handoff
+                else "Thanks, I've passed your question to the team.",
+                ephemeral=True,
             )

@@ -75,7 +75,7 @@ def main() -> int:
     load_environment()
     settings = load_settings()
     if not settings.dashscope_api_key_set:
-        print("DASHSCOPE_API_KEY is not set (check .env).")
+        print("GIGI_LLM_API_KEY / DASHSCOPE_API_KEY is not set (check .env).")
         return 2
     if not settings.external_questions_approved:
         # The engine would send nothing and hand every non-exact question to a person, so the

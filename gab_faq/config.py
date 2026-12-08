@@ -7,8 +7,10 @@ Two places, the same as the rest of the bot:
       DISCORD_TOKEN       the same bot token the rest of bot.py uses
       SLACK_BOT_TOKEN, SLACK_APP_TOKEN   only for the Slack bot
       DASHSCOPE_API_KEY   Qwen3-Omni-Flash in Alibaba Cloud Model Studio (Singapore)
+      GIGI_LLM_API_KEY    key for another OpenAI-compatible provider (wins over DASHSCOPE_API_KEY)
       WORKOS_API_KEY      Work OS service-account key (only with gab_faq.workos.enabled)
-    Not secret, but also from the environment: WORKOS_API_BASE, WORKOS_APP_BASE (Work OS API / app origins).
+    Not secret, but also from the environment: WORKOS_API_BASE, WORKOS_APP_BASE (Work OS API / app origins),
+    GIGI_LLM_ENDPOINT / GIGI_LLM_MODEL (model provider URL and model name), GAB_CONFIG (config file).
 
 Secrets are never written in code or in config.yaml.
 """
@@ -20,6 +22,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlparse
 
 import yaml
 from dotenv import load_dotenv
@@ -32,7 +35,9 @@ from .search import SearchSettings
 from .topics import TopicSettings
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-CONFIG_PATH = PROJECT_ROOT / "config.yaml"
+# GAB_CONFIG (process environment, read at import) lets a deployment mount another config file
+# without rebuilding the image.
+CONFIG_PATH = Path(os.environ.get("GAB_CONFIG", "").strip() or PROJECT_ROOT / "config.yaml")
 SECRETS_DIR = Path("/app/secrets")
 
 
@@ -55,6 +60,7 @@ def load_secret_files(directory: Path) -> list[str]:
 SECRET_NAMES = (
     "DISCORD_TOKEN",
     "DASHSCOPE_API_KEY",
+    "GIGI_LLM_API_KEY",
     "SLACK_BOT_TOKEN",
     "SLACK_APP_TOKEN",
     "WORKOS_API_KEY",
@@ -185,6 +191,73 @@ def _platform(section: dict | None) -> PlatformSettings:
 
 ENGINES = ("search", "qwen")
 QWEN_MODEL = "qwen3-omni-flash"
+DASHSCOPE_ENDPOINT = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions"
+
+
+def llm_endpoint() -> str:
+    """Chat-completions URL: GIGI_LLM_ENDPOINT, else DashScope. HTTPS only: the key is sent to it."""
+    url = os.environ.get("GIGI_LLM_ENDPOINT", "").strip() or DASHSCOPE_ENDPOINT
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError("GIGI_LLM_ENDPOINT must be a full https:// chat/completions URL")
+    return url
+
+
+def llm_host(url: str) -> str:
+    return urlparse(url).hostname or ""
+
+
+def is_dashscope(url: str) -> bool:
+    """enable_thinking and modalities exist only on DashScope; other providers may reject them."""
+    return "dashscope" in llm_host(url)
+
+
+def is_commandcode(url: str) -> bool:
+    host = llm_host(url)
+    return host == "commandcode.ai" or host.endswith(".commandcode.ai")
+
+
+ZDR_ON = ("1", "true", "on", "yes")
+ZDR_OFF = ("0", "false", "off", "no")
+
+
+def llm_zdr_enabled() -> bool:
+    """GIGI_LLM_ZDR: zero data retention for Command Code. Unset means on; anything else is an error."""
+    value = os.environ.get("GIGI_LLM_ZDR", "").strip().lower()
+    if not value or value in ZDR_ON:
+        return True
+    if value in ZDR_OFF:
+        return False
+    raise ValueError("GIGI_LLM_ZDR must be one of: " + ", ".join(ZDR_ON + ZDR_OFF))
+
+
+def zdr_applies(url: str) -> bool:
+    return is_commandcode(url) and llm_zdr_enabled()
+
+
+def llm_headers(url: str, key: str) -> dict[str, str]:
+    """Request headers for the model provider.
+
+    Command Code gets zero data retention (x-cmd-zdr: 1) unless GIGI_LLM_ZDR turns it off: it then
+    routes only to upstreams that keep nothing and never train, and a model with no such upstream
+    fails with 422 instead of keeping the prompt.
+    """
+    headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+    if zdr_applies(url):
+        headers["x-cmd-zdr"] = "1"
+    return headers
+
+
+def llm_api_key() -> str:
+    """GIGI_LLM_API_KEY, else DASHSCOPE_API_KEY, else empty. Never log or print the value."""
+    for name in ("GIGI_LLM_API_KEY", "DASHSCOPE_API_KEY"):
+        if key := os.environ.get(name, "").strip():
+            return key
+    return ""
+
+
+def llm_model_override() -> str:
+    return os.environ.get("GIGI_LLM_MODEL", "").strip()
 
 
 @dataclass(frozen=True)
@@ -311,6 +384,8 @@ class WorkOSSettings:
     use_on_duty: bool = True  # name the people Work OS says are on duty on the card
     outbox: bool = True  # perform what Work OS queues for Discord
     disable_local_reminder_when_live: bool = True  # no 60-minute reminder while the outbox is live
+    # /clockin, /break, /resume, /clockout, /oncall, /rota; false once the Work OS app owns them
+    clock_commands: bool = True
 
     def __post_init__(self):
         for name in (
@@ -319,6 +394,7 @@ class WorkOSSettings:
             "use_on_duty",
             "outbox",
             "disable_local_reminder_when_live",
+            "clock_commands",
         ):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"gab_faq.workos.{name} must be true or false")
@@ -353,6 +429,10 @@ class Settings:
     # Qwen is the bot's LLM; local search requires an explicit engine selection.
     engine: str = "qwen"
     model: str = QWEN_MODEL
+    # False when GIGI_LLM_MODEL names the model: the DashScope model-name pin then does not apply.
+    model_pinned: bool = True
+    llm_endpoint: str = DASHSCOPE_ENDPOINT
+    llm_zdr: bool = True  # GIGI_LLM_ZDR; only Command Code reads it
     search: SearchSettings = field(default_factory=SearchSettings)
     # With engine qwen: when Qwen says "not in the FAQ" or fails, post a CONFIDENT local search
     # match instead of escalating. Needs the embedding model (bundled in the image).
@@ -389,6 +469,7 @@ class Settings:
     discord_token: str = field(default="", repr=False)
     slack_bot_token: str = field(default="", repr=False)
     slack_app_token: str = field(default="", repr=False)
+    # True when GIGI_LLM_API_KEY or DASHSCOPE_API_KEY is set (name kept for existing callers).
     dashscope_api_key_set: bool = field(default=False, repr=False)
     workos_api_key: str = field(default="", repr=False)
     workos_api_base: str = ""
@@ -397,7 +478,7 @@ class Settings:
     def __post_init__(self):
         if self.engine not in ENGINES:
             raise ValueError(f"engine must be one of {ENGINES}")
-        if self.engine == "qwen" and self.model != QWEN_MODEL:
+        if self.engine == "qwen" and self.model_pinned and self.model != QWEN_MODEL:
             raise ValueError(f"gab_faq.model must be {QWEN_MODEL!r} for the qwen engine")
         if type(self.enable_thinking) is not bool:
             raise ValueError("gab_faq.enable_thinking must be true or false")
@@ -439,7 +520,10 @@ def load_settings(config_path: Path = CONFIG_PATH) -> Settings:
         runtime=RuntimeSettings.parse(cfg.get("runtime")),
         enabled=bool(faq.get("enabled", False)),
         engine=engine,
-        model=str(faq.get("model", QWEN_MODEL)).strip().lower(),
+        model=llm_model_override() or str(faq.get("model", QWEN_MODEL)).strip().lower(),
+        model_pinned=not llm_model_override(),
+        llm_endpoint=llm_endpoint(),
+        llm_zdr=llm_zdr_enabled(),
         search=_search(faq.get("search")),
         local_backstop=bool(faq.get("local_backstop", True)),
         external_questions_approved=faq.get("external_questions_approved") is True,
@@ -472,7 +556,7 @@ def load_settings(config_path: Path = CONFIG_PATH) -> Settings:
         discord_token=os.environ.get("DISCORD_TOKEN", ""),
         slack_bot_token=os.environ.get("SLACK_BOT_TOKEN", ""),
         slack_app_token=os.environ.get("SLACK_APP_TOKEN", ""),
-        dashscope_api_key_set=bool(os.environ.get("DASHSCOPE_API_KEY", "").strip()),
+        dashscope_api_key_set=bool(llm_api_key()),
         workos_api_key=os.environ.get("WORKOS_API_KEY", "").strip(),
         workos_api_base=_origin(os.environ.get("WORKOS_API_BASE")),
         workos_app_base=_origin(os.environ.get("WORKOS_APP_BASE")),

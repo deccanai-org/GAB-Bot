@@ -104,6 +104,32 @@ For rollback, render/apply the previous verified digest. Preserve the PVC. The
 current schema changes are additive; future destructive migrations need their own
 backup and compatibility plan. Do not restore a database over an active process.
 
+## Model provider settings
+
+Environment variables (secrets as for the other keys: ignored `.env` or the `/app/secrets` files).
+Unset means the production defaults, unchanged.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `DASHSCOPE_API_KEY` | none | Key for Alibaba Model Studio (Singapore). Used when `GIGI_LLM_API_KEY` is empty. |
+| `GIGI_LLM_API_KEY` | none | Key for the endpoint in use. Wins over `DASHSCOPE_API_KEY`. A value alone is enough for Gigi to start answering. |
+| `GIGI_LLM_ENDPOINT` | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions` | Full chat/completions URL. HTTPS only; the key is sent here. |
+| `GIGI_LLM_MODEL` | `gab_faq.model` (`qwen3-omni-flash`) | Model name sent to the provider. Setting it lifts the check that `gab_faq.model` is `qwen3-omni-flash`. |
+| `GIGI_LLM_ZDR` | `1` (on) | Zero data retention for Command Code (`x-cmd-zdr: 1`). `0`/`false`/`off`/`no` turns it off; `1`/`true`/`on`/`yes` or unset keeps it on; any other value stops Gigi at start. Ignored for other providers. |
+| `GAB_CONFIG` | `config.yaml` next to `bot.py` | Path of the config file to load (process environment, read at start; not from `.env`). Mount a dev config and point this at it; no rebuild. |
+
+The DashScope-only body fields `enable_thinking` and `modalities` are sent only when the endpoint
+host contains `dashscope`; other providers get the plain OpenAI-style body (streaming with usage).
+The shared provider quota and the `model_limits` caps apply to every provider. Run `gigi check` to see
+the endpoint host, model and whether a key is set. Example for the Command Code provider
+(`GET https://api.commandcode.ai/provider/v1/models` lists the model ids):
+`GIGI_LLM_ENDPOINT=https://api.commandcode.ai/provider/v1/chat/completions`.
+
+Requests to a `commandcode.ai` host carry `x-cmd-zdr: 1` (zero data retention) unless `GIGI_LLM_ZDR=0`: Command Code
+then routes only to upstreams that keep nothing and do not train on prompts. A model with no such
+upstream answers `422 cmd_zdr_no_providers`, so pick a ZDR-capable model (`gigi ping` shows it).
+`gigi check` prints whether zero data retention is on.
+
 ## Health, alerts, and capacity
 
 - `/health/live`: event loop is serving requests. A gateway outage alone does not
@@ -174,6 +200,7 @@ missing the integration stays off and a warning is logged at start-up (never the
 | `use_on_duty` | `true` | Name the people from `GET /discord/on-duty` on the card; Work OS pings them, this bot does not DM them. |
 | `outbox` | `true` | Perform the queued actions (`thread_message`, `dm`, `card_update`, `control_panel_post`) and ack them. |
 | `disable_local_reminder_when_live` | `true` | Skip the 60-minute reminder while the outbox poll is succeeding; reply detection continues. |
+| `clock_commands` | `true` | Register `/clockin`, `/break`, `/resume`, `/clockout`, `/oncall` and `/rota`. Set `false` once every Gigi-served project is switched to the Work OS app, which registers the same commands. |
 
 Multi-bot: Work OS serves several bots and scopes channels and the outbox to the calling bot's
 service-account key. A key with no bot record gets 403 `not_registered` (one warning is logged, then
@@ -191,7 +218,40 @@ failure falls back to `support.contacts` and the local reminder. The outbox curs
 the Work OS doubt id of each ticket are kept in `faq_state.sqlite3` on the output volume. Mentions in
 outbox text come only from `mention_user_ids`; `@everyone`, `@here` and role mentions are removed.
 Metrics: `gab_workos_requests_failed_total`, `gab_workos_doubts_reported_total`,
+`gab_workos_doubts_refused_total` (a doubt Work OS refused with a 4xx; logged at error level),
 `gab_workos_outbox_delivered_total`, `gab_workos_outbox_failed_total`.
+
+### Channels handed to the Work OS app (`role: handoff`)
+
+Work OS decides this per channel (`GET /discord/channels` rows carry `role`; missing means `intake`).
+An admin switches a project to the Work OS app; this bot picks it up on its next channel refresh.
+In `intake` and unmapped channels the bot behaves as before, except that every doubt it reports
+carries a `classification` (category, confidence, topic, summary; categories from
+`GET /discord/categories`, refreshed with the channel map).
+
+In a `handoff` channel (`gab_faq/handoff.py`):
+
+- The bot still answers first. An answer is reported with `POST /discord/faq-answers` (`kind: first`)
+  before it is posted; it is not posted when Work OS answers `post: false` (it already took the
+  message in).
+- Anything it cannot resolve becomes a Work OS doubt and the bot posts nothing: `POST /discord/doubts`
+  with `handoff_reason` (`unanswered`, `not_enabled`, `ask_person`, `faq_limit`, `repeat`, `followup`,
+  `support_command`) and the classification. No staff cards, topic cards, reminders or "contact the
+  team" text. "Ask a person", `/throttle-request` and `/task-issue` confirm privately ("Sent to the
+  team", with the ticket id when Work OS returns one).
+- Messages in a doubt's thread or replies to it: the bot asks `GET /discord/doubts/context` first and
+  answers only when `gigi_may_answer` is true (untaken doubt, or a staff member mentioned the bot),
+  again report-before-post (`kind: followup` or `staff_request`). Answers to the asker carry a
+  "This solved it" button (`POST /discord/faq-answers/feedback`). Unanswered follow-ups stay silent.
+- "Ask Gigi" in Work OS arrives as the outbox action `faq_request`: answered in the doubt's thread
+  (report-before-post), or reported `outcome: handed_off` when there is no answer.
+- "+1" messages, bot and webhook authors, and messages with sensitive information
+  (`gab_faq/sensitive.py`, the Work OS contract rules) are ignored; the Work OS app removes and
+  reports sensitive messages, the bot never does.
+- Doubts and answer reports that fail on a network error or 5xx are kept in `workos_queue.sqlite3`
+  (output volume) and retried with backoff for 24 hours.
+
+Rollback is a channel switch in Work OS (`role` back to `intake`); nothing changes in this bot.
 
 ## Backups, restore, and retention
 

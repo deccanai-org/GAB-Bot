@@ -138,8 +138,21 @@ GRANT SELECT ON documents, support, meta TO gab_bot;   -- NOT pdfs, versions or 
 
 `python -m gab_faq.admin` runs a small local web page over the same database (same checks, same
 Draft/Publish/Archive/Delete, an Upload tab). It listens on 127.0.0.1 only and is not part of the
-bot. Set `GAB_ADMIN_PASSWORD` (12+ characters) and `GAB_KNOWLEDGE_DB` (the writer's URL; `--store`
-refuses a URL that contains a password) in the environment. Nothing needs it.
+bot. Nothing needs it.
+
+People sign in with their Work OS account (OAuth authorization code + PKCE + client secret): `/login`
+sends them to Work OS, `/auth/callback` checks the state, exchanges the code and reads who they are.
+An account Work OS marks as not allowed ("Your Work OS account cannot manage this bot") gets no
+session. The session is a signed, HttpOnly, SameSite=Lax cookie that lasts 8 hours (Secure when
+`ADMIN_PUBLIC_URL` is https); "Sign out" ends every session of that person, including copies of the cookie (a session version kept in the knowledge database). The activity log records each person's name and
+email. There is no shared password and no break-glass login.
+
+Set these in the environment (the app refuses to start and names what is missing; values are never
+logged): `WORKOS_OAUTH_CLIENT_ID`, `WORKOS_OAUTH_CLIENT_SECRET`, `ADMIN_SESSION_SECRET` (32+ random
+characters), `ADMIN_PUBLIC_URL` (the address people open, e.g. `http://127.0.0.1:8090`; Work OS must
+list `<ADMIN_PUBLIC_URL>/auth/callback` as a redirect URI), `WORKOS_API_BASE`, `WORKOS_APP_BASE`,
+and `GAB_KNOWLEDGE_DB` (the writer's URL; `--store` refuses a URL that contains a password).
+`GAB_ADMIN_USER` and `GAB_ADMIN_PASSWORD` are no longer read.
 
 ## Not verified yet
 
