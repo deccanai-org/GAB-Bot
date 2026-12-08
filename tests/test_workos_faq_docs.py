@@ -132,9 +132,22 @@ def test_publish_archive_and_delete_apply(tmp_path):
 
 
 def test_invalid_upload_fails_with_the_reason_and_is_not_retried(tmp_path):
-    bridge, api, sq = make(
-        tmp_path, batch(action(1, "n.md", "upload", text="---\ntitle: X\n---\nno entries here\n"))
-    )
+    payload = {
+        "name": "n.md",
+        "actor_name": "Nav",
+        "actor_id": "1",
+        "request_id": "r",
+        "text": "---"
+        + chr(10)
+        + "title: X"
+        + chr(10)
+        + "---"
+        + chr(10)
+        + "no entries here"
+        + chr(10),
+        "kind": "faq",  # without a kind, non-FAQ markdown becomes a reference document
+    }
+    bridge, api, sq = make(tmp_path, batch(item(1, "faq_doc_upload", payload)))
     poll(bridge)
     ((delivered, failed),) = api.acks
     assert delivered == [] and failed[0]["id"] == 1 and "No numbered entries" in failed[0]["error"]

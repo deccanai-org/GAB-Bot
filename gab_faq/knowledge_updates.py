@@ -38,6 +38,7 @@ import discord
 import yaml
 
 from .admin.pdf_import import PdfImportError, draft_markdown, extract_pages_isolated
+from .chunks import chunks_of
 from .config import KnowledgeUpdatesSettings
 from .discord_common import find_text_channel
 from .knowledge_store import (
@@ -205,6 +206,17 @@ class DocInfo:
     warnings: tuple[str, ...]
     updated_by: str
     text: str
+    kind: str = "faq"
+    chunks: int = 0
+
+    @property
+    def size(self) -> str:
+        """How big it is, in the unit that fits its kind."""
+        return (
+            f"reference, {self.chunks} chunks"
+            if self.kind == "reference"
+            else f"{self.entries} entries"
+        )
 
 
 class ChannelScope:
@@ -266,6 +278,10 @@ class DocumentOps:
         self.builtin_dir = Path(builtin_dir) if builtin_dir else None
         self._reading = threading.Lock()  # one PDF at a time: each read is its own process
 
+    @property
+    def reading(self) -> threading.Lock:
+        return self._reading
+
     def _guard_first_publish(self) -> None:
         """Gigi answers from the database alone once it holds a live document. Publishing the
         first one into an EMPTY database would therefore silently replace the FAQ built into the
@@ -301,6 +317,8 @@ class DocumentOps:
             check.warnings,
             doc.updated_by,
             doc.text,
+            check.kind,
+            _chunk_count(doc),
         )
 
     def new_draft(self, data: bytes, filename: str, title: str, actor: str) -> DocInfo:
@@ -474,9 +492,16 @@ class DocumentOps:
                     (),
                     doc.updated_by,
                     "",
+                    check.kind,
+                    _chunk_count(doc),
                 )
             )
         return docs
+
+
+def _chunk_count(doc) -> int:
+    parsed = doc.parsed()
+    return len(chunks_of(parsed)) if parsed else 0
 
 
 # ---- how it looks in Discord -----------------------------------------------------------------
@@ -501,7 +526,10 @@ def document_embed(info: DocInfo, saved: bool = False) -> discord.Embed:
         description=lead,
         colour=discord.Colour.red() if info.problems else discord.Colour.green(),
     )
-    embed.add_field(name="Entries", value=str(info.entries))
+    if info.kind == "reference":
+        embed.add_field(name="Reference document", value=f"{info.chunks} chunks")
+    else:
+        embed.add_field(name="Entries", value=str(info.entries))
     embed.add_field(name="Qwen may use it", value="yes" if info.qwen else "no")
     if info.problems:
         embed.add_field(
@@ -533,7 +561,7 @@ def document_embed(info: DocInfo, saved: bool = False) -> discord.Embed:
 
 def listing_embed(infos: list[DocInfo]) -> discord.Embed:
     lines = [
-        f"`{i.name}` · {STATUS_WORD.get(i.status, i.status)} · {i.entries} entries · "
+        f"`{i.name}` · {STATUS_WORD.get(i.status, i.status)} · {i.size} · "
         f"Qwen {'yes' if i.qwen else 'no'} · {i.updated_by.split(' (')[0]}"
         for i in infos
     ]
@@ -807,7 +835,7 @@ class DocumentSelect(discord.ui.Select):
                 label=_clip(i.title or i.name, 100),
                 value=i.name,
                 description=_clip(
-                    f"{STATUS_WORD.get(i.status, i.status)} · {i.entries} entries · "
+                    f"{STATUS_WORD.get(i.status, i.status)} · {i.size} · "
                     f"Qwen {'yes' if i.qwen else 'no'}",
                     100,
                 ),
@@ -882,7 +910,7 @@ class KeepSelect(discord.ui.Select):
             discord.SelectOption(
                 label=_clip(i.title or i.name, 100),
                 value=i.name,
-                description=_clip(f"{i.entries} entries · Qwen {'yes' if i.qwen else 'no'}", 100),
+                description=_clip(f"{i.size} · Qwen {'yes' if i.qwen else 'no'}", 100),
             )
             for i in live[:25]
         ]
