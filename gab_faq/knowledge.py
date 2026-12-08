@@ -25,6 +25,7 @@ from pathlib import Path
 
 import yaml
 
+from .rag import VectorIndex
 from .redact import contains_secret
 from .tutorials import TutorialVideo, load_tutorials
 
@@ -113,6 +114,9 @@ class KnowledgeBase:
         self._lock = threading.Lock()
         self._signature: tuple | None = None
         self.documents: list[FaqDocument] = []
+        self._chunks: tuple[tuple | None, list] = (None, [])
+        # Embeddings of the live chunks; reads the knowledge database's chunks table when there is one.
+        self.vectors = VectorIndex(getattr(source, "store", None))
         self.reload_if_changed()
 
     def _current_signature(self) -> tuple:
@@ -174,6 +178,17 @@ class KnowledgeBase:
             self.documents = docs
             self._signature = signature
             return True
+
+    def all_chunks(self) -> list:
+        """Every chunk of every loaded document (FAQ entries and reference slices), cached until
+        the files change. Callers filter by role and status."""
+        from .chunks import chunks_of
+
+        signature, chunks = self._chunks
+        if signature != self._signature or signature is None:
+            chunks = [c for doc in self.documents for c in chunks_of(doc)]
+            self._chunks = (self._signature, chunks)
+        return chunks
 
     def documents_for(self, role: str) -> list[FaqDocument]:
         """Annotators, QC reviewers and unknown askers see every document except internal (QM)
