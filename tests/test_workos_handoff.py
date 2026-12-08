@@ -434,7 +434,7 @@ def test_intake_channel_is_unchanged_apart_from_classification(tmp_path):
     env = setup(tmp_path, NEEDS_PERSON, role="intake")
     message, handled = ask(env)
     assert handled and len(env.ch.unanswered.sent) == 1  # staff card as before
-    assert message.replies and env.observed  # reply and topic tracker as before
+    assert message.thread.sent and env.observed  # answer in the doubt thread, topic tracker as before
     payload = env.client.doubts[0]
     assert "handoff_reason" not in payload and validate(payload["classification"])
     assert payload["source"] == "gigi_card" and env.client.contexts == []
