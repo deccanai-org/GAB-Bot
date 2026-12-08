@@ -154,6 +154,10 @@ class WorkOSClient:
             body["bot_user_id"] = str(bot_user_id)
         await self._request("PUT", "/discord/known-channels", body=body)
 
+    async def faq_documents(self, body: dict) -> None:
+        """Replace the list of knowledge documents this bot serves (Work OS shows and manages them)."""
+        await self._request("PUT", "/discord/faq-documents", body=body)
+
     async def categories(self) -> dict:
         return await self._request("GET", "/discord/categories")
 
