@@ -158,5 +158,71 @@
  {
   "text": "opinion is clear",
   "kinds": []
+ },
+ {
+  "text": "my card, 8282 3647 7392. I didn't get my last payment",
+  "kinds": [
+   "card_number"
+  ]
+ },
+ {
+  "text": "card no 8282-3647-7392-11",
+  "kinds": [
+   "card_number"
+  ]
+ },
+ {
+  "text": "credit card: 5555 4444 3333",
+  "kinds": [
+   "card_number"
+  ]
+ },
+ {
+  "text": "aadhaar card 2345 6789 0124",
+  "kinds": [
+   "aadhaar"
+  ]
+ },
+ {
+  "text": "my card cvv is 123",
+  "kinds": [
+   "card_number"
+  ]
+ },
+ {
+  "text": "CVC: 4821",
+  "kinds": [
+   "card_number"
+  ]
+ },
+ {
+  "text": "card ending 7392",
+  "kinds": []
+ },
+ {
+  "text": "sim card 89910 12345 67890",
+  "kinds": []
+ },
+ {
+  "text": "report card 12345678",
+  "kinds": []
+ },
+ {
+  "text": "card blocked, call 9876543210",
+  "kinds": []
+ },
+ {
+  "text": "card +919876543210",
+  "kinds": []
+ },
+ {
+  "text": "task 82823647 failed",
+  "kinds": []
+ },
+ {
+  "text": "my card and account 50100234567890",
+  "kinds": [
+   "bank_account"
+  ]
  }
 ]
