@@ -81,6 +81,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.import_builtin:
         imported = store.import_directory(args.builtin, actor="import")
         logging.info("Imported %d built-in documents", len(imported))
+    logging.info("Vector index: %d chunks embedded", store.reindex())  # catch up on unindexed docs
     app = create_app(store, oauth, baked_dir=args.builtin)
     logging.info("Knowledge database: %s", redact_location(args.store))
     web.run_app(app, host=args.host, port=args.port, print=None)

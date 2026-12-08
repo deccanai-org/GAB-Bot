@@ -201,6 +201,19 @@ def test_start_registers_the_buttons_so_old_messages_keep_working(tmp_path):
     assert {type(view) for view in bot.views} == {UpdateView, DeleteView, ku.PanelView}
 
 
+def test_start_brings_the_vector_index_up_to_date(tmp_path):
+    updates, _, _ = build(tmp_path)
+    calls = []
+    updates.ops.store.reindex = lambda: calls.append(1) or 0
+
+    async def go():
+        await updates.start()
+        await updates._reindex
+
+    run(go())
+    assert calls == [1]
+
+
 def test_the_buttons_have_fixed_ids():
     async def go():
         updates = SimpleNamespace()

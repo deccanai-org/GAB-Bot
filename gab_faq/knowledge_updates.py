@@ -972,6 +972,9 @@ class KnowledgeUpdates:
         self.bot.add_view(DeleteView(self))
         self.bot.add_view(PanelView(self))
         await self.reload_scope()
+        # Documents published before the vector index existed (or by another writer) get embedded
+        # here; reindex never raises, and loading the model must not hold up the bot's start.
+        self._reindex = asyncio.create_task(asyncio.to_thread(self.ops.store.reindex))
 
     # -- where and who
     def is_updates_channel(self, channel) -> bool:
