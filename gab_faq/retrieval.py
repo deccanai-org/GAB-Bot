@@ -28,8 +28,8 @@ VECTOR_FLOOR = 0.30  # cosine below this is not a neighbour worth fusing
 RERANK_CHARS = 1500  # passage text the reranker reads
 # Cross-encoder logits (ms-marco-MiniLM): above RERANK_ACCEPT a passage answers the question on its
 # own; between RERANK_FLOOR and RERANK_ACCEPT it counts only when the keywords agree.
-RERANK_ACCEPT = 0.0
-RERANK_FLOOR = -6.0
+RERANK_ACCEPT = -2.0
+RERANK_FLOOR = -8.0
 RERANK_MARGIN = 6.0  # keep candidates within this of the best reranker score
 # The reranker does not know the asker's role or that a checklist entry sums up others; these
 # subtract what the keyword score's role and summary penalties would have.
