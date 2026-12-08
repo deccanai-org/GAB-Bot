@@ -9,7 +9,14 @@ import discord
 from gab_faq.config import Settings, WorkOSSettings
 from gab_faq.tickets import TicketStore
 from gab_faq.workos import WorkOSError
-from gab_faq.workos_bridge import CURSOR_KEY, WorkOSBridge, outbox_mentions, outbox_text
+from gab_faq.workos_bridge import (
+    CHANNEL_PERMISSIONS,
+    CURSOR_KEY,
+    INSTALL_PERMISSIONS,
+    WorkOSBridge,
+    outbox_mentions,
+    outbox_text,
+)
 
 from . import test_followup as f
 
@@ -527,12 +534,13 @@ def test_not_registered_is_a_single_warning_and_never_a_crash(tmp_path, caplog):
 
 
 class FakeText:
-    def __init__(self, id, name, category=None, visible=True):
-        self.id, self.name, self.visible = id, name, visible
+    def __init__(self, id, name, category=None, visible=True, lacking=()):
+        self.id, self.name, self.visible, self.lacking = id, name, visible, set(lacking)
         self.category = SimpleNamespace(name=category) if category else None
 
     def permissions_for(self, me):
-        return SimpleNamespace(view_channel=self.visible)
+        have = {name: name not in self.lacking for name in CHANNEL_PERMISSIONS}
+        return SimpleNamespace(**{**have, "view_channel": self.visible})
 
 
 class FakeForum(FakeText):
@@ -566,6 +574,28 @@ def test_known_channels_list_visible_text_and_forum_channels_only(tmp_path, monk
             {"id": "2", "name": "help", "kind": "forum", "parent": None},
         ]
     ]
+
+
+def test_known_channels_report_missing_permissions_with_a_reinstall_link(tmp_path, monkeypatch):
+    api = Api()
+    bridge, _ = known_bridge(
+        tmp_path,
+        api,
+        monkeypatch,
+        FakeText(1, "doubts", lacking={"create_public_threads", "send_messages_in_threads"}),
+        FakeForum(2, "help", lacking={"create_public_threads"}),
+    )
+    bridge.bot.application_id = 42
+    run(bridge.report_channels_if_due())
+    doubts, forum = api.known[0]
+    assert doubts["missing_permissions"] == ["create_public_threads", "send_messages_in_threads"]
+    assert doubts["install_url"] == (
+        "https://discord.com/oauth2/authorize?client_id=42"
+        f"&scope=bot%20applications.commands&permissions={INSTALL_PERMISSIONS}"
+    )
+    perms = discord.Permissions(INSTALL_PERMISSIONS)
+    assert perms.create_public_threads and perms.manage_messages and not perms.administrator
+    assert "missing_permissions" not in forum  # people open forum threads themselves
 
 
 def test_known_channels_are_capped_at_500(tmp_path, monkeypatch):
@@ -615,7 +645,7 @@ def test_a_failed_known_channels_report_is_retried_and_never_raises(tmp_path, mo
     assert len(api.known) == 1
 
 
-def test_listeners_for_channel_create_delete_and_update_are_registered(tmp_path):
+def test_listeners_for_channel_and_role_changes_are_registered(tmp_path):
     bot = Bot()
     seen = []
     bot.add_listener = lambda func, name: seen.append(name)
@@ -624,6 +654,9 @@ def test_listeners_for_channel_create_delete_and_update_are_registered(tmp_path)
         "on_guild_channel_create",
         "on_guild_channel_delete",
         "on_guild_channel_update",
+        "on_guild_role_create",
+        "on_guild_role_delete",
+        "on_guild_role_update",
     ]
 
 
