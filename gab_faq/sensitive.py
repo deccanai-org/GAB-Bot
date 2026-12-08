@@ -41,6 +41,27 @@ ACCOUNT_CONTEXT_RE = re.compile(
     re.IGNORECASE,
 )
 CONTEXT_WINDOW = 40
+# Card words: a run of 8-19 digits near one is a card number even when it fails the Luhn check (a typo, a partial or a
+# made-up number is still meant as one). "sim card", "report card" and the like are not payment cards.
+CARD_CONTEXT_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:(?P<pre>[A-Za-z]+)[ -])?(?:cards?|cc|visa|master ?card|rupay|amex|maestro|cvv2?|cvc2?)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+NOT_PAYMENT_CARDS = frozenset(
+    "sim sd microsd memory graphics video sound network report score flash staff task review greeting business visiting "
+    "playing index id".split()
+)
+AADHAAR_CONTEXT_RE = re.compile(r"(?<![A-Za-z0-9])(?:aadhaa?r|uidai|uid)(?![A-Za-z0-9])", re.IGNORECASE)
+# A phone number near a card word ("card blocked, call 9876543210") stays a phone number.
+PHONE_CONTEXT_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:call|phone|mobile|mob|ph|tel|whatsapp|contact|helpline)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+# Card security codes: reported as a card number.
+CVV_RE = re.compile(
+    r"\b(?:cvv2?|cvc2?|cvn|csc|card (?:security|verification) (?:code|value))\b[^0-9\n]{0,15}(?P<val>\d{3,4})\b",
+    re.IGNORECASE,
+)
 
 
 def _words(*words: str) -> re.Pattern:
@@ -181,6 +202,16 @@ def _near(text: str, start: int, end: int, words: re.Pattern) -> bool:
     return bool(words.search(text[max(0, start - CONTEXT_WINDOW) : end + CONTEXT_WINDOW]))
 
 
+def _card_context(text: str, start: int, end: int) -> bool:
+    """A payment-card word within reach, and no phone word or `+` prefix that makes the digits a phone number."""
+    around = text[max(0, start - CONTEXT_WINDOW) : end + CONTEXT_WINDOW]
+    if not any(
+        (m.group("pre") or "").lower() not in NOT_PAYMENT_CARDS for m in CARD_CONTEXT_RE.finditer(around)
+    ):
+        return False
+    return not (PHONE_CONTEXT_RE.search(around) or text[max(0, start - 1) : start] == "+")
+
+
 def _overlaps(taken: list[tuple[int, int]], start: int, end: int) -> bool:
     return any(start < b and a < end for a, b in taken)
 
@@ -216,7 +247,10 @@ def _pattern_hits(text: str, taken: list[tuple[int, int]]) -> list[Hit]:
 
 
 def _digit_hits(text: str, taken: list[tuple[int, int]]) -> list[Hit]:
-    """Card, Aadhaar and bank account numbers: in each run of digit groups the longest valid window wins."""
+    """Card, Aadhaar and bank account numbers: in each run of digit groups the longest valid window wins.
+
+    A window is a card when it passes Luhn (13-19 digits), or, failing every check, when it has 8-19 digits and a
+    payment-card word is within reach (bank context wins over card context)."""
     hits = []
     for run in RUN_RE.finditer(text):
         groups = [
@@ -248,6 +282,8 @@ def _digit_hits(text: str, taken: list[tuple[int, int]]) -> list[Hit]:
                             and ACCOUNT_CONTEXT_RE.search(around)
                         ):
                             kind = "bank_account"
+                        elif count >= 8 and _card_context(text, start, end):
+                            kind = "card_number"
                     elif 13 <= count <= 19 and luhn(number):
                         kind = "card_number"
                     elif (
@@ -263,7 +299,9 @@ def _digit_hits(text: str, taken: list[tuple[int, int]]) -> list[Hit]:
                             )
                         )
                     ):
-                        kind = "aadhaar"
+                        # A valid Aadhaar shape next to a card word, with no Aadhaar word, is the card it was called.
+                        card = _card_context(text, start, end) and not _near(text, start, end, AADHAAR_CONTEXT_RE)
+                        kind = "card_number" if card else "aadhaar"
                     if kind:
                         found, end_group = Hit(kind, start, end), j
                         break
@@ -280,14 +318,19 @@ def _digit_hits(text: str, taken: list[tuple[int, int]]) -> list[Hit]:
 
 def _secret_hits(text: str, taken: list[tuple[int, int]]) -> list[Hit]:
     hits = []
-    for pattern in (OTP_RE, SECRET_RE):
+    for pattern in (CVV_RE, OTP_RE, SECRET_RE):
         for m in pattern.finditer(text):
             if _overlaps(taken, m.start(), m.end()):
                 continue
             if pattern is SECRET_RE and not any(c.isdigit() for c in m.group("val")):
                 continue
-            is_otp = pattern is OTP_RE or m.group("key").lower() == "otp"
-            hits.append(Hit("otp" if is_otp else "password", m.start(), m.end()))
+            if pattern is CVV_RE:
+                kind = "card_number"
+            elif pattern is OTP_RE or m.group("key").lower() == "otp":
+                kind = "otp"
+            else:
+                kind = "password"
+            hits.append(Hit(kind, m.start(), m.end()))
             taken.append((m.start(), m.end()))
     return hits
 
