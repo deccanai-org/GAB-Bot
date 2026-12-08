@@ -212,6 +212,9 @@ class KnowledgeBase:
 def build_knowledge(settings) -> KnowledgeBase:
     """The FAQ the bot answers from: the knowledge database when one is configured
     (gab_faq.knowledge_store in config.yaml or GAB_KNOWLEDGE_DB), else knowledge/current/."""
+    from .rag import models
+
+    models.configure(settings.search.model, settings.search.cache_dir)
     if settings.knowledge_store is None:
         return KnowledgeBase(settings.knowledge_dir)
     from .knowledge_store import ReconnectingStore, StoreSource, open_store

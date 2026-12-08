@@ -10,7 +10,8 @@ every engine), `gab_faq/policy.py`, `gab_faq/qwen.py`, `gab_faq/grounding.py`, `
    about the asker's own pay routed to payment; requests to choose a rating or write a
    justification for a live task (declined, with an offer to explain the rubric); greetings and
    thanks; then the per-user quota (20 per rolling 24 h, 3 per minute).
-2. **Local retrieval** (BM25 over every current approved FAQ entry the asker may see; superseded
+2. **Local retrieval** (hybrid, see "Hybrid retrieval" below: BM25 plus vector similarity over
+   every current approved FAQ entry and reference-document chunk the asker may see; superseded
    entries excluded; documented `requires` exceptions always travel with their entry).
    - A clear FAQ match (the question is an entry's title) is answered locally with the approved
      text and its stored links. No model.
@@ -116,6 +117,34 @@ It needed the embedding model loaded at startup. Re-enabling that would change t
 fewer staff hand-offs during provider outages, answers chosen by embedding similarity without the
 model's interpretation, and the embedding model's memory/startup cost. The setting was left as is;
 changing it needs an explicit decision.
+
+## Hybrid retrieval
+
+`LocalRetriever.retrieve` (same API and `Evidence`/`Candidate` types) ranks the approved chunks twice:
+
+- BM25 as before (curated synonyms, role and summary penalties, triggers, superseded filtering,
+  exact-title match, per-candidate coverage 0.18).
+- Vector cosine over the chunk embeddings (`BAAI/bge-small-en-v1.5`, 384 dimensions) read from the
+  knowledge store's `chunks` table; chunks the store lacks are embedded in memory.
+
+The two rankings are merged by reciprocal rank fusion (k=60). The top 20 are reranked by the
+fastembed cross-encoder `Xenova/ms-marco-MiniLM-L-6-v2` (a role or summary-entry mismatch lowers
+the score, as the keyword penalties did). Evidence is returned when the best reranker score is
+at least `RERANK_ACCEPT`, or the keywords agree (coverage 0.32) and the score is above
+`RERANK_FLOOR`; otherwise there is no evidence. So a paraphrase that shares no word with an entry
+can be found, and an unrelated question still gets none.
+
+If the embedder or the reranker cannot load, or either fails during a question, retrieval is the
+keyword-only version, unchanged (the failure is logged once per process).
+
+**Reference documents** (uploaded PDF, DOCX, TXT or non-FAQ markdown, `kind: reference`) are chunked
+by heading and into about 350-token windows with about 50 tokens of overlap, ids
+`<document>#c<n>`. Only the matching chunks are sent, never the whole document.
+
+**Token budget.** After retrieval, `pack_entries` sends the best entry with the entries it requires,
+then further candidates while their estimated tokens stay within
+`model_limits.evidence_token_budget` (default 1500). Reference chunks that duplicate one already
+kept are skipped. `entry_context` keeps its format.
 
 ## Budgets and rate limits
 
