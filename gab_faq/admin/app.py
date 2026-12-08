@@ -462,7 +462,7 @@ def index(request: web.Request, form=None) -> web.Response:
             f'<tr><td><a href="{link(request, "/doc/" + doc.name)}">{esc(doc.title)}</a>'
             f'<div class="note">{esc(doc.name)}</div></td>'
             f'<td><span class="badge {esc(doc.status)}">{STATUS_LABEL[doc.status]}</span></td>'
-            f"<td>{len(check.entry_ids)}</td>"
+            f"<td>{'Reference' if check.kind == 'reference' else len(check.entry_ids)}</td>"
             f"<td>{'Yes' if doc.external_processing_approved else 'No'}</td>"
             f"<td>{esc(short_time(doc.updated_at))}<div class=note>{esc(doc.updated_by)}</div></td>"
             "</tr>"

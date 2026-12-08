@@ -12,6 +12,8 @@ once with a short limit and skipped for a while after a failure.
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import hashlib
 import logging
 import re
@@ -23,12 +25,14 @@ from datetime import datetime
 import discord
 from discord.ext import tasks
 
+from .chunks import chunks_of
 from .classification import Categories
 from .classification import build as build_classification
 from .config import Settings
 from .discord_common import find_text_channel
+from .files import MAX_FILE_BYTES, prepare_document
 from .handoff_queue import HandoffQueue
-from .knowledge_store import StoreError, validate_document
+from .knowledge_store import StoreError, slugify, validate_document
 from .operations import Metrics
 from .redact import redact_secrets, scrub_mentions
 from .replies import split_message
@@ -796,32 +800,55 @@ class WorkOSBridge:
 
     # --- knowledge documents (PUT /discord/faq-documents, faq_doc_* actions) ---
 
-    async def _doc_action(self, p: dict, change) -> None:
+    async def _doc_action(self, p: dict, change, filename: str = "") -> None:
         """Run `change(ops, name, actor)` on the knowledge store. A refusal by the store is final:
         its message goes back to Work OS and the item is not retried."""
         if self.docs is None:
             raise Undeliverable("Gigi's knowledge store is not configured")
-        name, actor = str(p["name"]), f"workos:{str(p['actor_name'])[:100]}"
+        name = str(p.get("name") or (filename and slugify(filename)) or "")
+        actor = f"workos:{str(p['actor_name'])[:100]}"
         try:
             await asyncio.to_thread(change, self.docs, name, actor)
         except StoreError as e:
             raise Undeliverable(str(e)[:2000]) from None
 
     async def _faq_doc_upload(self, p: dict) -> None:
-        text, publish = str(p["text"]), bool(p.get("publish"))
+        """A markdown/plain text document (`text`) or a file (`content_b64` + `filename`: PDF, DOCX,
+        TXT, MD), as a FAQ or a reference document (contract v2)."""
+        publish, kind = bool(p.get("publish")), p.get("kind") or None
+        filename = str(p.get("filename") or "")[:200]
+        text, encoded = p.get("text"), p.get("content_b64")
+        if (text is None) == (encoded is None):
+            raise Undeliverable("Send exactly one of text or content_b64")
+        data = None
+        if encoded is not None:
+            if len(str(encoded)) > MAX_FILE_BYTES * 4 // 3 + 8:
+                raise Undeliverable("The file is larger than 5 MB")
+            try:
+                data = base64.b64decode(str(encoded), validate=True)
+            except (binascii.Error, ValueError):
+                raise Undeliverable("The file content is not valid base64") from None
 
         def upload(ops, name, actor):
-            check = ops.store.validate(name, text)  # the admin page's rules, drafts included
+            prepared = prepare_document(
+                ops.store, name, filename, kind, text=text, data=data, lock=ops.reading
+            )
+            check = ops.store.validate(
+                name, prepared.text
+            )  # the admin page's rules, drafts included
             if not check.ok:
                 raise StoreError(" ".join(check.problems))
             if ops.store.get_document(name):
-                ops.store.save_text(name, text, actor, note="replaced from Work OS")
+                ops.store.save_text(name, prepared.text, actor, note="replaced from Work OS")
             else:
-                ops.store.create_draft(name, text, actor)
+                digest = ops.store.put_pdf(prepared.pdf, filename, actor) if prepared.pdf else ""
+                ops.store.create_draft(
+                    name, prepared.text, actor, source_sha256=digest, source_filename=filename
+                )
             if publish:
                 ops.publish(name, actor, None)
 
-        await self._doc_action(p, upload)
+        await self._doc_action(p, upload, filename)
 
     async def _faq_doc_publish(self, p: dict) -> None:
         await self._doc_action(p, lambda ops, name, actor: ops.publish(name, actor, None))
@@ -842,12 +869,16 @@ class WorkOSBridge:
         rows = []
         for doc in self.docs.store.list_documents()[:FAQ_DOCUMENTS_MAX]:
             entries = len(validate_document(doc.name, doc.text).entry_ids)
+            parsed = doc.parsed()
             rows.append(
                 {
                     "name": doc.name,
                     "title": doc.title[:200],
                     "status": doc.status,
                     "entries": entries,
+                    "kind": parsed.kind if parsed else "faq",
+                    "chunks": len(chunks_of(parsed)) if parsed else 0,
+                    "source_type": source_type_of(doc, parsed),
                     "updated_at": doc.updated_at,
                     "updated_by": doc.updated_by,
                     "source_filename": doc.source_filename,
@@ -915,6 +946,14 @@ class WorkOSBridge:
             "on" if self.settings.outbox else "off",
             self.settings.poll_seconds,
         )
+
+
+def source_type_of(doc, parsed) -> str:
+    """pdf, docx, txt or md: from the document's own header, else the uploaded file's extension."""
+    if parsed is not None and parsed.source_type:
+        return parsed.source_type
+    extension = doc.source_filename.rsplit(".", 1)[-1].lower() if "." in doc.source_filename else ""
+    return extension if extension in {"pdf", "docx", "txt", "md"} else "md"
 
 
 def build_workos(bot, settings: Settings, tickets: TicketStore, metrics=None):

@@ -1,13 +1,40 @@
-"""Whole-approved-corpus BM25 retrieval with local synonyms and explicit evidence policy."""
+"""Whole-approved-corpus retrieval with local synonyms and explicit evidence policy.
+
+Keyword BM25 (curated synonyms, role and summary penalties, exact-title match) and vector cosine
+similarity each rank the approved chunks; reciprocal rank fusion merges the two rankings and a
+cross-encoder reranks the best of them. A paraphrase that shares no words with an entry can then
+still be found, while an unrelated question still gets no evidence. Without the embedding model or
+the reranker the keyword-only behaviour is used unchanged (see `LocalRetriever.retrieve`).
+"""
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 from collections import Counter
 from dataclasses import dataclass
 
+from .rag import models
 from .search import split_entries, with_thread_context, words
+
+log = logging.getLogger(__name__)
+
+# Hybrid tuning, set on tests/eval (scripts/eval_hybrid.py).
+RRF_K = 60  # reciprocal rank fusion damping
+POOL = 20  # candidates the reranker reads
+VECTOR_TOP = 30  # nearest chunks taken from the vector index
+VECTOR_FLOOR = 0.30  # cosine below this is not a neighbour worth fusing
+RERANK_CHARS = 1500  # passage text the reranker reads
+# Cross-encoder logits (ms-marco-MiniLM): above RERANK_ACCEPT a passage answers the question on its
+# own; between RERANK_FLOOR and RERANK_ACCEPT it counts only when the keywords agree.
+RERANK_ACCEPT = -2.0
+RERANK_FLOOR = -8.0
+RERANK_MARGIN = 6.0  # keep candidates within this of the best reranker score
+# The reranker does not know the asker's role or that a checklist entry sums up others; these
+# subtract what the keyword score's role and summary penalties would have.
+ROLE_PENALTY = 1.5
+SUMMARY_PENALTY = 3.0
 
 # Curated vocabulary mappings, not extra project facts. Expand both documents and queries.
 SYNONYMS = (
@@ -138,15 +165,79 @@ class LocalRetriever:
                 return " ".join(kept)[:180]
         return ""
 
+    def _hybrid(self, question, query, entries, ranked, exact_ids, role, limit):
+        """Candidates from keywords + vectors fused and reranked, [] when none is relevant enough,
+        or None when the models are unavailable (the caller then uses the keyword ranking)."""
+        if models.embedder() is None or models.reranker() is None:
+            return None
+        try:
+            return self._fuse(query, entries, ranked, exact_ids, role, limit)
+        except Exception:
+            log.exception("Hybrid retrieval failed; using keyword search only")
+            return None
+
+    def _fuse(self, query, entries, ranked, exact_ids, role, limit):
+        by_id = {e.id: e for e in entries}
+        vectors = self.knowledge.vectors
+        if not vectors.prepare(self.knowledge.all_chunks()):
+            return None
+        near = [
+            (ident, sim)
+            for ident, sim in vectors.search(query, VECTOR_TOP * 2)
+            if ident in by_id and sim >= VECTOR_FLOOR
+        ][:VECTOR_TOP]
+        fused: dict[str, float] = {}
+        for rank, candidate in enumerate(ranked, 1):
+            fused[candidate.entry.id] = 1 / (RRF_K + rank)
+        for rank, (ident, _) in enumerate(near, 1):
+            fused[ident] = fused.get(ident, 0) + 1 / (RRF_K + rank)
+        for ident in exact_ids:
+            fused[ident] = fused.get(ident, 0) + 1
+        pool = sorted(fused, key=lambda ident: (-fused[ident], ident))[:POOL]
+        if not pool:
+            return []
+        passages = [f"{by_id[i].title}" + chr(10) + by_id[i].body for i in pool]
+        passages = [text[:RERANK_CHARS] for text in passages]
+        scores = models.reranker().score(query, passages)
+        lowered = query.lower()
+        adjusted = {}
+        for ident, value in zip(pool, scores):
+            entry = by_id[ident]
+            if (
+                entry.audience in {"annotator", "qc"}
+                and role in {"annotator", "qc"}
+                and entry.audience != role
+            ):
+                value -= ROLE_PENALTY
+            if entry.triggers and not any(t in lowered for t in entry.triggers):
+                value -= SUMMARY_PENALTY
+            adjusted[ident] = value
+        order = sorted(pool, key=lambda i: (i not in exact_ids, -adjusted[i], -fused[i], i))
+        top = adjusted[order[0]]
+        keyword_ok = bool(ranked) and ranked[0].coverage >= 0.32
+        if not exact_ids and top < RERANK_ACCEPT and not (keyword_ok and top >= RERANK_FLOOR):
+            return []
+        coverage = {c.entry.id: c.coverage for c in ranked}
+        kept = [
+            i
+            for i in order
+            if i in exact_ids or adjusted[i] >= max(top - RERANK_MARGIN, RERANK_FLOOR)
+        ]
+        return [
+            Candidate(
+                by_id[i],
+                100 * (i in exact_ids) + 1 / (1 + math.exp(-max(-30.0, min(30.0, adjusted[i])))),
+                1.0 if i in exact_ids else coverage.get(i, 0.0),
+            )
+            for i in kept[:limit]
+        ]
+
     def retrieve(self, question, role="unknown", history=None, limit=6):
         # Reload failure is deliberately propagated: stale evidence must not look current.
         self.knowledge.reload_if_changed()
-        all_entries = [
-            e
-            for d in self.knowledge.documents_for(role)
-            for e in split_entries(d)
-            if e.audience != "qm" or role == "qm"
-        ]
+        visible = {d.path.name for d in self.knowledge.documents_for(role)}
+        chunks = [c for c in self.knowledge.all_chunks() if c.doc in visible]
+        all_entries = [c.entry for c in chunks if c.entry.audience != "qm" or role == "qm"]
         # Instruction-override attempts are refused before retrieval (policy.py); text here is data.
         ids = [entry.id for entry in all_entries]
         if len(ids) != len(set(ids)):
@@ -196,10 +287,15 @@ class LocalRetriever:
             if score > 0 and coverage >= 0.18:
                 ranked.append(Candidate(e, score, coverage))
         ranked.sort(key=lambda c: (-c.score, c.entry.id))
-        if not ranked or (ranked[0].coverage < 0.32 and not exact_ids):
+        selected = self._hybrid(question, query, entries, ranked, exact_ids, role, limit)
+        if selected is None:  # no models, or they failed: keyword-only, exactly as before
+            if not ranked or (ranked[0].coverage < 0.32 and not exact_ids):
+                return Evidence([], set())
+            best = ranked[0].score
+            selected = [c for c in ranked if c.score >= best * 0.30][:limit]
+        elif not selected:
             return Evidence([], set())
-        best = ranked[0].score
-        selected = [c for c in ranked if c.score >= best * 0.30][:limit]
+        best = selected[0].score
         required = set()
         visiting = set()
 

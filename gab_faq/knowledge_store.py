@@ -16,12 +16,14 @@ Nothing is ever sent to Qwen unless the PM ticked that document's external-proce
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import logging
 import re
 import shutil
 import sqlite3
+import struct
 import threading
 import time
 from dataclasses import dataclass, replace
@@ -31,6 +33,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
+from .chunks import chunks_of, text_hash
 from .knowledge import FaqDocument, parse_text
 from .redact import contains_secret, sanitize_for_storage
 from .search import DIRECTIVE_RE, ENTRY_RE, HEADING_RE, split_entries
@@ -43,6 +46,7 @@ STATUSES = ("draft", "current", "archived")
 SUPPORT_FILES = ("entry-policy.yaml", "playground-videos.yaml", "answer-channels.json")
 MAX_TEXT_BYTES = 1_000_000
 MAX_PDF_BYTES = 25 * 1024 * 1024
+VECTOR_DIM = 384  # bge-small-en-v1.5; the native vector indexes are built for this size only
 
 
 class StoreError(ValueError):
@@ -76,6 +80,7 @@ class Validation:
     entry_ids: tuple[str, ...] = ()
     title: str = ""
     audience: str = ""
+    kind: str = "faq"
 
     @property
     def ok(self) -> bool:
@@ -118,6 +123,12 @@ def validate_document(
     except ValueError as error:
         return Validation(tuple(problems) + (str(error),))
     ids = [e.id for e in entries]
+    if doc.kind == "reference":
+        if not doc.body.strip():
+            problems.append("The document has no text.")
+        return Validation(
+            tuple(problems), tuple(warnings), (), doc.title, doc.audience, "reference"
+        )
     if not entries:
         problems.append(
             "No numbered entries found. The bot answers from entries that start like "
@@ -172,6 +183,17 @@ class StoredDocument:
         except Exception:
             return self.name
 
+    def parsed(self) -> FaqDocument | None:
+        try:
+            return parse_text(self.text, Path(self.name))
+        except Exception:
+            return None
+
+    @property
+    def kind(self) -> str:
+        doc = self.parsed()
+        return doc.kind if doc else "faq"
+
 
 # ---- database layer ------------------------------------------------------------------------------
 # The store's logic (below) is written once, in plain SQL that SQLite and PostgreSQL both accept:
@@ -198,13 +220,35 @@ def _schema(auto_id: str, blob: str) -> tuple[str, ...]:
         "updated_at TEXT NOT NULL, updated_by TEXT NOT NULL)",
         f"CREATE TABLE IF NOT EXISTS audit(id {auto_id}, at TEXT NOT NULL, actor TEXT NOT NULL, "
         "action TEXT NOT NULL, target TEXT NOT NULL, detail TEXT NOT NULL)",
+        f"CREATE TABLE IF NOT EXISTS chunks(id {auto_id}, doc TEXT NOT NULL, "
+        "version_sha TEXT NOT NULL, chunk_id TEXT NOT NULL, text TEXT NOT NULL, "
+        f"metadata TEXT NOT NULL, content_hash TEXT NOT NULL, model TEXT NOT NULL, "
+        f"embedding {blob} NOT NULL)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS chunks_chunk ON chunks(chunk_id, model)",
+        "CREATE INDEX IF NOT EXISTS chunks_hash ON chunks(content_hash, model)",
         "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value BIGINT NOT NULL)",
         "INSERT INTO meta(key, value) VALUES('revision', 0) ON CONFLICT(key) DO NOTHING",
     )
 
 
+def pack_vector(vec) -> bytes:
+    return struct.pack(f"{len(vec)}f", *vec)
+
+
+def _literal(vec) -> str:
+    return "[" + ",".join(f"{float(x):.7g}" for x in vec) + "]"
+
+
+def unpack_vector(blob) -> list[float]:
+    blob = bytes(blob)
+    return list(struct.unpack(f"{len(blob) // 4}f", blob))
+
+
 class _SqliteDb:
-    """One SQLite file. Statements autocommit; `transaction()` is one atomic write."""
+    """One SQLite file. Statements autocommit; `transaction()` is one atomic write.
+
+    Vector search uses the sqlite-vec extension (a vec0 table, cosine distance) when it loads;
+    otherwise `nearest` answers None and the caller compares the stored embeddings itself."""
 
     def __init__(self, path: Path, readonly: bool):
         if readonly:
@@ -220,10 +264,59 @@ class _SqliteDb:
             self._conn = sqlite3.connect(
                 path, isolation_level=None, check_same_thread=False, timeout=10
             )
+        self.vec = self._load_vec()
+
+    def _load_vec(self) -> bool:
+        try:
+            import sqlite_vec
+
+            self._conn.enable_load_extension(True)
+            try:
+                sqlite_vec.load(self._conn)
+            finally:
+                self._conn.enable_load_extension(False)
+            return True
+        except Exception as error:  # missing package, or a Python built without extensions
+            log.info("sqlite-vec is not available (%s); vectors are compared in memory", error)
+            return False
 
     def init_schema(self) -> None:
         for statement in _schema("INTEGER PRIMARY KEY AUTOINCREMENT", "BLOB"):
             self._conn.execute(statement)
+        if self.vec:
+            try:
+                self._conn.execute(
+                    f"CREATE VIRTUAL TABLE IF NOT EXISTS chunk_vec USING vec0("
+                    f"embedding float[{VECTOR_DIM}] distance_metric=cosine)"
+                )
+            except sqlite3.Error as error:
+                log.warning("Could not create the sqlite-vec table (%s)", error)
+                self.vec = False
+
+    def set_vector(self, row_id: int, vec) -> None:
+        if self.vec and len(vec) == VECTOR_DIM:
+            self._conn.execute("DELETE FROM chunk_vec WHERE rowid=?", (row_id,))
+            self._conn.execute(
+                "INSERT INTO chunk_vec(rowid, embedding) VALUES(?, ?)", (row_id, pack_vector(vec))
+            )
+
+    def clear_vectors(self, row_ids: list[int]) -> None:
+        if self.vec:
+            for row_id in row_ids:
+                self._conn.execute("DELETE FROM chunk_vec WHERE rowid=?", (row_id,))
+
+    def nearest(self, model: str, vec, k: int) -> list[dict] | None:
+        if not self.vec or len(vec) != VECTOR_DIM:
+            return None
+        try:
+            return self.execute(
+                "SELECT c.chunk_id, c.content_hash, 1 - v.distance AS similarity FROM "
+                "(SELECT rowid, distance FROM chunk_vec WHERE embedding MATCH ? AND k = ?) v "
+                "JOIN chunks c ON c.id = v.rowid WHERE c.model = ? ORDER BY v.distance",
+                (pack_vector(vec), k, model),
+            )
+        except sqlite3.Error:
+            return None  # no vec table in this file yet
 
     def execute(self, sql: str, args: tuple = ()) -> list[dict]:
         cursor = self._conn.execute(sql, args)
@@ -295,6 +388,63 @@ class _PostgresDb:
         with self.transaction():
             for statement in _schema("BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY", "BYTEA"):
                 self.execute(statement)
+        self._setup_pgvector()
+
+    vec: bool | None = None  # None until known: pgvector may or may not be installed
+
+    def _setup_pgvector(self) -> None:
+        """pgvector: a vector(384) column with an HNSW cosine index. Where the extension cannot be
+        created, say so once and let the caller compare stored embeddings in memory instead."""
+        try:
+            self.execute("CREATE EXTENSION IF NOT EXISTS vector")
+            self.execute(f"ALTER TABLE chunks ADD COLUMN IF NOT EXISTS vec vector({VECTOR_DIM})")
+            try:
+                self.execute(
+                    "CREATE INDEX IF NOT EXISTS chunks_vec_idx ON chunks "
+                    "USING hnsw (vec vector_cosine_ops)"
+                )
+            except Exception:  # pgvector older than 0.5: an exact scan is still fine at this size
+                log.info("pgvector has no HNSW index here; searches scan the chunks table")
+            self.vec = True
+        except Exception as error:
+            self.vec = False
+            log.warning(
+                "pgvector is not available (%s); vectors are compared in memory", str(error)[:200]
+            )
+
+    def _has_vec(self) -> bool:
+        if self.vec is None:
+            try:
+                self.vec = bool(
+                    self.execute(
+                        "SELECT 1 FROM information_schema.columns "
+                        "WHERE table_name='chunks' AND column_name='vec'"
+                    )
+                )
+            except Exception:
+                return False
+        return self.vec
+
+    def set_vector(self, row_id: int, vec) -> None:
+        if self.vec and len(vec) == VECTOR_DIM:
+            self.execute("UPDATE chunks SET vec=?::vector WHERE id=?", (_literal(vec), row_id))
+
+    def clear_vectors(self, row_ids: list[int]) -> None:
+        """Nothing to do: the vector lives in the chunk's own row."""
+
+    def nearest(self, model: str, vec, k: int) -> list[dict] | None:
+        if len(vec) != VECTOR_DIM or not self._has_vec():
+            return None
+        try:
+            literal = _literal(vec)
+            return self.execute(
+                "SELECT chunk_id, content_hash, 1 - (vec <=> ?::vector) AS similarity "
+                "FROM chunks WHERE model=? AND vec IS NOT NULL "
+                "ORDER BY vec <=> ?::vector LIMIT ?",
+                (literal, model, literal, k),
+            )
+        except Exception:
+            return None
 
     def execute(self, sql: str, args: tuple = ()) -> list[dict]:
         sql = sql.replace("?", "%s")
@@ -334,6 +484,19 @@ _DOC_COLUMNS = (
 )
 
 
+def _reindexes(method):
+    """After a change to the published documents, bring the vector index up to date. The index is
+    an aid to search: a failure here is logged and must never undo or fail the change."""
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        result = method(self, *args, **kwargs)
+        self.reindex()
+        return result
+
+    return wrapper
+
+
 class KnowledgeStore:
     """The store, on top of a database layer. `readonly=True` is what the bot uses: it can never
     change a document (and, on PostgreSQL, its session is read-only too)."""
@@ -343,6 +506,8 @@ class KnowledgeStore:
         self.readonly = readonly
         self._lock = threading.RLock()
         self._versions_denied_logged = False
+        # Embeds chunks for the vector index; None means the shared fastembed model (rag.py).
+        self.embedder = None
         if not readonly:
             db.init_schema()
 
@@ -495,6 +660,149 @@ class KnowledgeStore:
     def validate(self, name: str, text: str) -> Validation:
         return validate_document(name, text, self.entry_ids_of_current(except_name=name))
 
+    # ---- vector index (chunks table) -------------------------------------------------------------
+    def chunk_vectors(self, model: str, hashes) -> dict[str, list[float]]:
+        """The stored embeddings for these chunk content hashes. {} when there is no chunks table
+        (an older database, or a bot account without SELECT on it): the caller embeds instead."""
+        hashes = list(dict.fromkeys(hashes))
+        found: dict[str, list[float]] = {}
+        try:
+            with self._lock:
+                for start in range(0, len(hashes), 200):
+                    part = hashes[start : start + 200]
+                    marks = ",".join("?" * len(part))
+                    for row in self._db.execute(
+                        "SELECT content_hash, embedding FROM chunks "
+                        f"WHERE model=? AND content_hash IN ({marks})",
+                        (model, *part),
+                    ):
+                        found[row["content_hash"]] = unpack_vector(row["embedding"])
+        except Exception as error:
+            self._note_no_chunks(error)
+        return found
+
+    def stored_hashes(self, model: str, hashes) -> set[str]:
+        """Which of these chunk content hashes already have a stored embedding."""
+        hashes = list(dict.fromkeys(hashes))
+        found: set[str] = set()
+        try:
+            with self._lock:
+                for start in range(0, len(hashes), 200):
+                    part = hashes[start : start + 200]
+                    marks = ",".join("?" * len(part))
+                    found.update(
+                        row["content_hash"]
+                        for row in self._db.execute(
+                            f"SELECT DISTINCT content_hash FROM chunks WHERE model=? "
+                            f"AND content_hash IN ({marks})",
+                            (model, *part),
+                        )
+                    )
+        except Exception as error:
+            self._note_no_chunks(error)
+        return found
+
+    def nearest_chunks(self, model: str, vec, k: int) -> list[dict] | None:
+        """The k stored chunks closest to `vec` by cosine similarity, using the database's own
+        vector index (sqlite-vec or pgvector). None when it has none: compare in memory instead."""
+        try:
+            with self._lock:
+                return self._db.nearest(model, vec, k)
+        except Exception as error:
+            self._note_no_chunks(error)
+            return None
+
+    def _note_no_chunks(self, error: Exception) -> None:
+        if not getattr(self, "_chunks_denied_logged", False):
+            log.info("Stored chunk vectors are not readable (%s); embedding in memory", error)
+            self._chunks_denied_logged = True
+
+    def chunk_rows(self) -> list[dict]:
+        with self._lock:
+            return self._db.execute(
+                "SELECT doc, version_sha, chunk_id, content_hash, model FROM chunks ORDER BY id"
+            )
+
+    def reindex(self) -> int:
+        """Embed what changed (writers only). Never raises; returns how many chunks were embedded."""
+        if self.readonly:
+            return 0
+        try:
+            from .rag import models
+
+            embedder = self.embedder or models.embedder()
+            return self.sync_chunks(embedder) if embedder else 0
+        except Exception:
+            log.exception("Vector index could not be updated; search keeps using what it has")
+            return 0
+
+    def sync_chunks(self, embedder) -> int:
+        """Make the chunks table match the published documents: drop chunks of documents that
+        are no longer live or whose text changed, embed only chunks whose text (and model) is new,
+        and reuse the stored embedding of identical text."""
+        self._writable()
+        model = embedder.model_name
+        wanted: dict[str, object] = {}
+        for doc in self.published_for_answers():
+            parsed = doc.parsed()
+            if parsed is None or not validate_document(doc.name, doc.text).ok:
+                continue
+            for chunk in chunks_of(parsed, text_hash(doc.text)):
+                wanted[chunk.id] = chunk
+        with self._lock:
+            rows = self._db.execute("SELECT id, chunk_id, content_hash, model FROM chunks")
+        have = {(r["chunk_id"], r["model"]): r for r in rows}
+        stale = [
+            r["id"]
+            for r in rows
+            if r["model"] != model
+            or r["chunk_id"] not in wanted
+            or wanted[r["chunk_id"]].hash != r["content_hash"]
+        ]
+        stale_set = set(stale)
+        fresh = [
+            c
+            for c in wanted.values()
+            if (c.id, model) not in have or have[(c.id, model)]["id"] in stale_set
+        ]
+        reusable = self.chunk_vectors(model, [c.hash for c in fresh])
+        missing = list({c.hash: c.text for c in fresh if c.hash not in reusable}.items())
+        if missing:
+            computed = embedder.passages([text for _, text in missing])
+            reusable.update({digest: vec for (digest, _), vec in zip(missing, computed)})
+        with self._lock, self._tx():
+            self._db.clear_vectors(stale)
+            for row_id in stale:
+                self._db.execute("DELETE FROM chunks WHERE id=?", (row_id,))
+            for chunk in fresh:
+                vec = reusable[chunk.hash]
+                self._db.execute(
+                    "INSERT INTO chunks(doc, version_sha, chunk_id, text, metadata, content_hash, "
+                    "model, embedding) VALUES(?,?,?,?,?,?,?,?)",
+                    (
+                        chunk.doc,
+                        chunk.version_sha,
+                        chunk.id,
+                        chunk.entry.body[:20000],
+                        json.dumps(chunk.metadata),
+                        chunk.hash,
+                        model,
+                        pack_vector(vec),
+                    ),
+                )
+                row = self._db.execute(
+                    "SELECT id FROM chunks WHERE chunk_id=? AND model=?", (chunk.id, model)
+                )[0]
+                self._db.set_vector(row["id"], vec)
+            for chunk in wanted.values():  # same text, new document name or version
+                row = have.get((chunk.id, model))
+                if row and row["id"] not in stale_set:
+                    self._db.execute(
+                        "UPDATE chunks SET doc=?, version_sha=? WHERE id=?",
+                        (chunk.doc, chunk.version_sha, row["id"]),
+                    )
+        return len(missing)
+
     # ---- admin sign-in sessions ------------------------------------------------------------------
     def session_version(self, person: str) -> int:
         """The current session version of an admin (Work OS `sub`); 0 until they first sign out."""
@@ -557,6 +865,7 @@ class KnowledgeStore:
             self._audit(actor, "upload-pdf", digest[:12], Path(filename).name)
         return digest
 
+    @_reindexes
     def create_draft(
         self,
         name: str,
@@ -607,6 +916,7 @@ class KnowledgeStore:
             number += 1
         return name
 
+    @_reindexes
     def save_text(self, name: str, text: str, actor: str, note: str = "edited") -> StoredDocument:
         """Save new text. A draft is saved as is (work in progress); a published document is
         validated first, so the bot can never be handed broken text."""
@@ -630,6 +940,7 @@ class KnowledgeStore:
                 self._bump()
         return self.get_document(name)  # type: ignore[return-value]
 
+    @_reindexes
     def publish(
         self, name: str, actor: str, external_processing_approved: bool = False
     ) -> StoredDocument:
@@ -656,6 +967,7 @@ class KnowledgeStore:
             self._bump()
         return self.get_document(name)  # type: ignore[return-value]
 
+    @_reindexes
     def set_external_approval(self, name: str, approved: bool, actor: str) -> StoredDocument:
         self._writable()
         with self._lock, self._tx():
@@ -671,6 +983,7 @@ class KnowledgeStore:
                 self._bump()
         return self.get_document(name)  # type: ignore[return-value]
 
+    @_reindexes
     def archive(self, name: str, actor: str) -> StoredDocument:
         """Take a document out of the bot's answers. It stays here and can be restored."""
         self._writable()
@@ -692,6 +1005,7 @@ class KnowledgeStore:
             self._bump()
         return self.get_document(name)  # type: ignore[return-value]
 
+    @_reindexes
     def delete(self, name: str, actor: str) -> None:
         """Permanently remove a draft or archived document (a published one must be archived
         first). Its saved versions and the audit trail stay."""

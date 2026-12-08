@@ -6,7 +6,7 @@ parsing happens here instead: a fresh interpreter with none of those secrets in 
 a memory ceiling and a CPU ceiling (where the OS supports them), and a wall-clock limit enforced by
 the parent (`pdf_import.extract_pages_isolated`).
 
-Usage (done for you): python -I pdf_worker.py <memory_mb> <cpu_seconds> < file.pdf
+Usage (done for you): python -I pdf_worker.py <memory_mb> <cpu_seconds> [pdf|docx] < file
 """
 
 import json
@@ -16,6 +16,7 @@ from pathlib import Path
 
 def main() -> int:
     memory_mb, cpu_seconds = int(sys.argv[1]), int(sys.argv[2])
+    kind = sys.argv[3] if len(sys.argv) > 3 else "pdf"
     try:
         import resource
 
@@ -25,10 +26,10 @@ def main() -> int:
         pass  # no `resource` module (Windows): the parent's timeout still applies
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # -I drops the script directory
     data = sys.stdin.buffer.read()
-    from gab_faq.admin.pdf_import import PdfImportError, extract_pages
+    from gab_faq.admin.pdf_import import PdfImportError, extract_docx, extract_pages
 
     try:
-        result = {"pages": extract_pages(data)}
+        result = {"pages": extract_docx(data) if kind == "docx" else extract_pages(data)}
     except PdfImportError as error:
         result = {"error": str(error)}
     except MemoryError:

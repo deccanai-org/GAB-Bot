@@ -6,6 +6,8 @@ aiohttp>=3.9.0
 httpx==0.28.1            # Qwen HTTPS transport; already pinned with hashes in both locks
 psycopg[binary]==3.3.6    # PostgreSQL knowledge database (admin UI and the bot's read-only sync)
 pypdf==6.21.4             # PDF text for the admin upload tab (read in a separate, secret-free process)
-fastembed==0.9.1          # free FAQ search: small embedding model, runs on the CPU
+fastembed==0.9.1          # embedding model and reranker for retrieval, run on the CPU
+sqlite-vec==0.1.9         # vector index inside the SQLite knowledge database
+python-docx==1.2.0        # DOCX text for knowledge uploads (read in a separate, secret-free process)
 slack_bolt==1.30.0
 slack_sdk==3.46.0

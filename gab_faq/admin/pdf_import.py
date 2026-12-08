@@ -65,6 +65,46 @@ def extract_pages(data: bytes) -> list[str]:
     return pages
 
 
+def extract_docx(data: bytes) -> list[str]:
+    """The text of a Word document as one string: headings become markdown headings, list items
+    '- ' lines, and table rows ' | '-joined lines, all in document order."""
+    try:
+        from docx import Document
+        from docx.table import Table
+        from docx.text.paragraph import Paragraph
+    except ImportError as error:  # pragma: no cover - python-docx is a pinned requirement
+        raise PdfImportError("DOCX support needs: pip install python-docx") from error
+    try:
+        document = Document(io.BytesIO(data))
+        lines: list[str] = []
+        for child in document.element.body.iterchildren():
+            if child.tag.endswith("}p"):
+                paragraph = Paragraph(child, document)
+                text = " ".join(paragraph.text.split())
+                if not text:
+                    continue
+                style = (paragraph.style.name if paragraph.style is not None else "") or ""
+                level = re.match(r"Heading (\d)", style)
+                if style == "Title" or level:
+                    lines.append("#" * (int(level.group(1)) if level else 1) + " " + text)
+                elif style.startswith("List"):
+                    lines.append("- " + text)
+                else:
+                    lines.append(text)
+            elif child.tag.endswith("}tbl"):
+                for row in Table(child, document).rows:
+                    cells = [" ".join(cell.text.split()) for cell in row.cells]
+                    if any(cells):
+                        lines.append(" | ".join(dict.fromkeys(cells)))
+    except PdfImportError:
+        raise
+    except Exception as error:  # a damaged or hostile file must be a message, never a crash
+        raise PdfImportError(f"The DOCX could not be read ({type(error).__name__}).") from error
+    if not lines:
+        raise PdfImportError("The DOCX has no text.")
+    return [chr(10).join(lines)]
+
+
 PAGE_NUMBER = re.compile(r"^(page\s*)?\d{1,4}(\s*(/|of)\s*\d{1,4})?$", re.IGNORECASE)
 LEADING_NUMBER = re.compile(r"^(?:q(?:uestion)?\s*\d+|\d{1,3}(?:\.\d{1,3})*)\s*[.):-]\s+", re.I)
 # "1. Title" or "1.2 Title", not a date such as "14 Nov 2026".
@@ -246,14 +286,18 @@ MAX_WORKER_OUTPUT = 20_000_000
 
 
 def extract_pages_isolated(
-    data: bytes, timeout: float = 90, memory_mb: int = 1024, worker: Path | None = None
+    data: bytes,
+    timeout: float = 90,
+    memory_mb: int = 1024,
+    worker: Path | None = None,
+    kind: str = "pdf",
 ) -> list[str]:
-    """extract_pages() in a separate, credential-free process (see pdf_worker.py), stopped after
-    `timeout` seconds. This is what the embedded admin tab uses; a hostile or huge PDF can then
+    """extract_pages() (or extract_docx() for kind "docx") in a separate, credential-free process
+    (see pdf_worker.py), stopped after `timeout` seconds. This is what the embedded admin tab uses; a hostile or huge PDF can then
     neither hang the bot nor read its secrets."""
     worker = worker or Path(__file__).with_name("pdf_worker.py")
     environment = {key: os.environ[key] for key in SAFE_ENVIRONMENT if key in os.environ}
-    command = [sys.executable, "-I", str(worker), str(memory_mb), str(int(timeout))]
+    command = [sys.executable, "-I", str(worker), str(memory_mb), str(int(timeout)), kind]
     try:
         done = subprocess.run(
             command, input=data, capture_output=True, timeout=timeout, env=environment, check=False

@@ -25,12 +25,14 @@ from pathlib import Path
 
 import yaml
 
+from .rag import VectorIndex
 from .redact import contains_secret
 from .tutorials import TutorialVideo, load_tutorials
 
 log = logging.getLogger(__name__)
 
 VALID_AUDIENCES = {"annotator", "qc", "qm", "all"}
+DOCUMENT_KINDS = {"faq", "reference"}
 # Documents only Queue Managers may see. They are left out of the prompt entirely for everyone else,
 # so the bot cannot leak them no matter how a question is phrased.
 INTERNAL_AUDIENCES = {"qm"}
@@ -53,6 +55,9 @@ class FaqDocument:
     status: str = "current"
     external_processing_approved: bool = False
     entry_metadata: dict = field(default_factory=dict)
+    # "faq": numbered entries. "reference": an uploaded file's text, indexed as chunks (chunks.py).
+    kind: str = "faq"
+    source_type: str = ""
 
 
 def parse_document(path: Path) -> FaqDocument:
@@ -73,6 +78,9 @@ def parse_text(text: str, path: Path) -> FaqDocument:
                 f"quotes or a colon, wrap the whole value in single quotes. Details: {e}"
             ) from e
     audience = str(meta.get("audience", "all")).lower()
+    kind = str(meta.get("kind", "faq")).lower()
+    if kind not in DOCUMENT_KINDS:
+        raise ValueError(f"{path.name}: kind must be one of {sorted(DOCUMENT_KINDS)}, got {kind!r}")
     if audience not in VALID_AUDIENCES:
         raise ValueError(
             f"{path.name}: audience must be one of {sorted(VALID_AUDIENCES)}, got {audience!r}"
@@ -90,6 +98,8 @@ def parse_text(text: str, path: Path) -> FaqDocument:
         version=str(meta.get("version", meta.get("phase", ""))),
         status=str(meta.get("status", "current")),
         external_processing_approved=meta.get("external_processing_approved") is True,
+        kind=kind,
+        source_type=str(meta.get("source_type", "")),
     )
 
 
@@ -104,6 +114,9 @@ class KnowledgeBase:
         self._lock = threading.Lock()
         self._signature: tuple | None = None
         self.documents: list[FaqDocument] = []
+        self._chunks: tuple[tuple | None, list] = (None, [])
+        # Embeddings of the live chunks; reads the knowledge database's chunks table when there is one.
+        self.vectors = VectorIndex(getattr(source, "store", None))
         self.reload_if_changed()
 
     def _current_signature(self) -> tuple:
@@ -166,6 +179,17 @@ class KnowledgeBase:
             self._signature = signature
             return True
 
+    def all_chunks(self) -> list:
+        """Every chunk of every loaded document (FAQ entries and reference slices), cached until
+        the files change. Callers filter by role and status."""
+        from .chunks import chunks_of
+
+        signature, chunks = self._chunks
+        if signature != self._signature or signature is None:
+            chunks = [c for doc in self.documents for c in chunks_of(doc)]
+            self._chunks = (self._signature, chunks)
+        return chunks
+
     def documents_for(self, role: str) -> list[FaqDocument]:
         """Annotators, QC reviewers and unknown askers see every document except internal (QM)
         ones; QMs see everything."""
@@ -188,6 +212,9 @@ class KnowledgeBase:
 def build_knowledge(settings) -> KnowledgeBase:
     """The FAQ the bot answers from: the knowledge database when one is configured
     (gab_faq.knowledge_store in config.yaml or GAB_KNOWLEDGE_DB), else knowledge/current/."""
+    from .rag import models
+
+    models.configure(settings.search.model, settings.search.cache_dir)
     if settings.knowledge_store is None:
         return KnowledgeBase(settings.knowledge_dir)
     from .knowledge_store import ReconnectingStore, StoreSource, open_store

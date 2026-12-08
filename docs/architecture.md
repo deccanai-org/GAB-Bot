@@ -88,6 +88,30 @@ ONNX telemetry disabled. There is no automatic external-provider fallback.
 Keyword-only fallback always marks a retrieved answer uncertain and escalates it.
 It does not reuse semantic-search confidence thresholds as evidence of certainty.
 
+## Retrieval index
+
+The knowledge store (SQLite file or PostgreSQL) has a `chunks` table: document name, version sha,
+chunk id, text, metadata (audience, status, supersedes, triggers), content hash, embedding model
+and the embedding. FAQ entries are one chunk each (id = entry id); reference documents are split
+by heading into about 350-token windows (about 50 tokens of overlap), ids `<document>#c<n>`.
+
+- SQLite: a `chunk_vec` vec0 table (`sqlite-vec`, cosine) answers nearest-neighbour queries. PostgreSQL:
+  a `vec vector(384)` column with an HNSW index, queried with `<=>` (`CREATE EXTENSION IF NOT
+  EXISTS vector` is tried at start; if it cannot be created this is logged once and stored
+  embeddings are compared in memory). SQLite without the extension does the same.
+- The admin side embeds only new or changed chunks (keyed by content hash and model) after a
+  publish, save, archive or delete. An embedding failure is logged and never fails the change.
+- The bot's read-only connection reads the table; chunks it does not find (older database, no
+  SELECT grant, not embedded yet) are embedded in memory. The embedder is one lazily loaded
+  process-wide instance shared by retrieval, the indexer and `FaqSearch` (`gab_faq/rag.py`).
+
+Uploaded files (Work OS `faq_doc_upload` with `content_b64`, contract v2) are typed by magic bytes
+(PDF `%PDF-`, DOCX zip with `word/document.xml`, else UTF-8 text), at most 5 MB. PDF (pypdf) and DOCX
+(python-docx) are read in the credential-free worker process. Files become `reference` documents
+unless `kind: faq` is asked for or the markdown is already valid FAQ text. They use the same
+draft/publish/archive/delete lifecycle and audit as FAQ documents. The docs report adds `kind`,
+`chunks` and `source_type`.
+
 ## Persistence and deployment
 
 `output/queries.sqlite3` is the collection source of truth, using transactions,

@@ -167,6 +167,8 @@ def split_entries(doc: FaqDocument) -> list[Entry]:
     """The numbered items of one FAQ file. Text that is not inside a numbered item (e.g. a version
     note before the first item) is skipped, so every fact the bot should answer must sit inside an
     item: tests/test_search.py checks this for knowledge/current/."""
+    if doc.kind == "reference":
+        return []  # reference documents are chunked (chunks.py), not split into entries
     entries: list[Entry] = []
     section = ""
     section_audience = None
@@ -332,6 +334,7 @@ class FastEmbedder:
         from fastembed import TextEmbedding  # imported here so tests don't need the model
 
         onnxruntime.disable_telemetry_events()
+        self.model_name = model_name
         self.model = TextEmbedding(
             model_name=model_name, cache_dir=str(cache_dir), threads=1, local_files_only=True
         )
@@ -436,15 +439,11 @@ class FaqSearch:
         self._build()
 
     def _load_embedder(self) -> Embedder | None:
-        try:
-            return FastEmbedder(self.settings.model, self.settings.cache_dir)
-        except Exception:
-            log.exception(
-                "Could not load the embedding model %s; using keyword search only "
-                "(answers will be less accurate)",
-                self.settings.model,
-            )
-            return None
+        # The process-wide instance (rag.py): retrieval and the store's indexer share this model.
+        from .rag import models
+
+        models.configure(self.settings.model, self.settings.cache_dir)
+        return models.embedder()
 
     def _build(self) -> None:
         """(Re)build the index when the FAQ files change. Called before every question; cheap when
