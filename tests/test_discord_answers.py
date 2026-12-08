@@ -116,6 +116,10 @@ class FakeMessage:
         self.replies.append(content)
         self.reply_kwargs.append(kwargs)
 
+    async def create_thread(self, name, **kwargs):
+        self.thread = FakeChannel(name, self.id)
+        return self.thread
+
 
 class FakeBrain:
     def __init__(self, answer=None, error=None):

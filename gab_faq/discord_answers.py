@@ -35,7 +35,7 @@ from .routing import classify, hint_for
 from .search import is_small_talk
 from .sensitive import is_sensitive
 from .topics import TopicTracker
-from .workos_bridge import build_workos
+from .workos_bridge import build_workos, doubt_thread
 
 log = logging.getLogger(__name__)
 
@@ -390,7 +390,11 @@ class FaqAnswerer:
         self._ensure_route(answer, question)
         if not await self._post_unanswered(message, question, role, answer):
             answer.text = "I couldn't send your question to the project team. Please try again or contact them directly."
-        await message.reply(answer.text, allowed_mentions=allowed_mentions())
+            await message.reply(answer.text, allowed_mentions=allowed_mentions())
+        elif thread := await doubt_thread(message):
+            await thread.send(answer.text, allowed_mentions=allowed_mentions())
+        else:
+            await message.reply(answer.text, allowed_mentions=allowed_mentions())
         try:
             await asyncio.to_thread(
                 self.question_log.record,

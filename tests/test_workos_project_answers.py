@@ -45,7 +45,8 @@ def test_unapproved_project_skips_models_and_gab_contacts(tmp_path, approval):
     message = question(ch.general, guild)
     assert handle(answerer, bridge, message)
     assert brain.calls == [] and contact.sent == []
-    assert message.replies == ["Sent to the project team."]
+    assert message.replies == [] and message.thread.name == message.content.splitlines()[0][:100]
+    assert [text for text, _ in message.thread.sent] == ["Sent to the project team."]
     assert len(ch.unanswered.sent) == 1
     assert client.doubts[0]["channel_id"] == str(ch.general.id)
     assert "ai_attempt" not in client.doubts[0]

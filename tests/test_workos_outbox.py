@@ -23,8 +23,20 @@ def forbidden():
 
 
 class Message:
-    def __init__(self, id=1, embeds=()):
+    def __init__(self, id=1, embeds=(), content="Question?\nmore", can_thread=True):
         self.id, self.embeds, self.replies, self.edits = id, list(embeds), [], []
+        self.content, self.can_thread, self.thread = content, can_thread, None
+        self.guild = SimpleNamespace(fetch_channel=self._no_thread)
+        self.channel = None
+
+    async def _no_thread(self, id):
+        raise discord.NotFound(SimpleNamespace(status=404, reason="nf"), "no thread")
+
+    async def create_thread(self, name, **kwargs):
+        if not self.can_thread:
+            raise discord.Forbidden(SimpleNamespace(status=403, reason="no"), "no threads")
+        self.thread = Channel(self.id, name)
+        return self.thread
 
     async def reply(self, text, **kwargs):
         self.replies.append((text, kwargs))
@@ -179,7 +191,7 @@ def test_thread_message_goes_to_the_thread_pinging_only_the_listed_users(tmp_pat
     assert api.acks == [([1], [])]
 
 
-def test_thread_message_without_a_thread_replies_to_the_message(tmp_path):
+def test_thread_message_without_a_thread_opens_one_on_the_question(tmp_path):
     question = Message(900)
     channel = Channel(11, messages=[question])
     api = Api(
@@ -192,6 +204,15 @@ def test_thread_message_without_a_thread_replies_to_the_message(tmp_path):
         )
     )
     poll(bridge_for(tmp_path, api, Bot([channel])))
+    assert question.thread.name == "Question?" and question.thread.sent[0][0] == "hi"
+    assert question.replies == [] and channel.sent == []
+
+
+def test_thread_message_replies_to_the_question_when_discord_refuses_a_thread(tmp_path):
+    question = Message(900, can_thread=False)
+    channel = Channel(11, messages=[question])
+    payload = {"channel_id": "11", "message_id": "900", "text": "hi", "mention_user_ids": []}
+    poll(bridge_for(tmp_path, Api(batch(item(1, "thread_message", payload))), Bot([channel])))
     assert question.replies[0][0] == "hi" and channel.sent == []
 
 
@@ -221,13 +242,14 @@ def test_staff_reply_posts_name_text_and_footer_without_any_mentions(tmp_path):
     assert api.acks == [([1], [])]
 
 
-def test_staff_reply_without_a_thread_replies_to_the_message(tmp_path):
+def test_staff_reply_without_a_thread_posts_in_a_thread_on_the_question(tmp_path):
     question = Message(900)
     channel = Channel(11, messages=[question])
     payload = {"channel_id": "11", "thread_id": None, "message_id": "900", "text": "hi"}
     api = Api(batch(item(1, "staff_reply", {**payload, "author_name": "Priya"})))
     poll(bridge_for(tmp_path, api, Bot([channel])))
-    assert question.replies[0][0] == "**Priya**\nhi\n-# Sent from WorkOS" and channel.sent == []
+    assert question.thread.sent[0][0] == "**Priya**\nhi\n-# Sent from WorkOS"
+    assert question.replies == [] and channel.sent == []
 
 
 def test_staff_reply_failures_are_acked_as_failed(tmp_path):

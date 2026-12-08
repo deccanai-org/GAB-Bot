@@ -84,6 +84,25 @@ def outbox_mentions(user_ids: list[str]) -> discord.AllowedMentions:
     )
 
 
+async def doubt_thread(message):
+    """The thread on a doubt's question message, opened when missing. None outside a guild text
+    channel or when Discord refuses: callers then reply in the channel instead."""
+    if message.guild is None or isinstance(message.channel, discord.Thread):
+        return None
+    if isinstance(getattr(message, "thread", None), discord.Thread):
+        return message.thread
+    name = (message.content or "").strip().splitlines()[0][:100] if message.content else ""
+    try:
+        return await message.create_thread(name=scrub_mentions(name).strip() or "Doubt")
+    except discord.HTTPException:
+        pass
+    try:  # a thread already on the message has the message's id
+        thread = await message.guild.fetch_channel(message.id)
+    except discord.HTTPException:
+        return None
+    return thread if isinstance(thread, discord.Thread) else None
+
+
 def staff_reply_text(author_name, text: str) -> str:
     """A reply typed in Work OS as posted in Discord: the staff name in bold, the text (no mentions
     survive), then a small "Sent from WorkOS" line."""
@@ -625,6 +644,9 @@ class WorkOSBridge:
         reply_to = (
             await channel.fetch_message(int(p["message_id"])) if p.get("message_id") else None
         )
+        if reply_to is not None and (thread := await doubt_thread(reply_to)):
+            await self._send(thread, text, mentions)
+            return
         await self._send(channel, text, mentions, reply_to)
 
     async def _dm(self, p: dict) -> None:
