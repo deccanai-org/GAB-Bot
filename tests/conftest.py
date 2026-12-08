@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from gab_faq.knowledge import KnowledgeBase  # noqa: E402
+from gab_faq.rag import models  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -35,3 +36,12 @@ def default_model_provider(monkeypatch):
     # A developer's shell or .env must not redirect the suite to another provider.
     for name in ("GIGI_LLM_ENDPOINT", "GIGI_LLM_API_KEY", "GIGI_LLM_MODEL", "GIGI_LLM_ZDR"):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def no_real_models():
+    """Tests never load or download the embedding model or the reranker: retrieval is keyword-only
+    unless a test installs fakes with `models.install(...)` (see tests/test_rag.py)."""
+    models.reset(disabled=True)
+    yield
+    models.reset(disabled=True)
