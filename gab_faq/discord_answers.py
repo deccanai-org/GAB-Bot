@@ -33,6 +33,7 @@ from .replies import DEFAULT_ANNOUNCEMENTS, REPEAT_VIA, QuestionLog, format_repl
 from .routing import classify, hint_for
 from .search import is_small_talk
 from .topics import TopicTracker
+from .workos_bridge import build_workos
 
 log = logging.getLogger(__name__)
 
@@ -145,6 +146,11 @@ class FaqAnswerer:
         )
         self._delivery_locks = WeakValueDictionary()
         self.followup = Followup(self, settings.followup)
+        # Work OS "Discord doubts" (None unless switched on and configured).
+        self.workos = build_workos(
+            bot, settings, self.followup.tickets, getattr(bot, "metrics", None)
+        )
+        self.followup.workos = self.workos
         # The PM's private upload channel (None unless switched on in config.yaml).
         self.updates = build_knowledge_updates(bot, settings)
         self.repeats = RepeatTracker(settings.repeat_limit)
@@ -189,13 +195,23 @@ class FaqAnswerer:
         is_thread = isinstance(channel, discord.Thread)
         own, parent = channel_keys(channel)
         platform = self.settings.discord
+        mapped = self.workos.doubt_channel(channel) if self.workos else None
+        if mapped and not mapped.get("faq_enabled", False):
+            # A thread starter is the question; later replies belong to the existing doubt.
+            if is_thread and message.id != channel.id:
+                return False
+            if not is_thread and message.reference is not None:
+                return False
+            return await self._staff_only(message, own, parent)
         decision = route(
             is_dm=message.guild is None,
             mentioned=calls_bot(message, self.bot.user),
-            in_answer_channel=not is_thread and platform.is_answer_channel(*own),
-            in_answer_thread=is_thread and platform.is_answer_channel(*parent),
+            in_answer_channel=(not is_thread and (bool(mapped) or platform.is_answer_channel(*own)))
+            or (bool(mapped) and message.id == channel.id),
+            in_answer_thread=is_thread and (bool(mapped) or platform.is_answer_channel(*parent)),
             answer_in_dms=platform.answer_in_dms,
-            in_scope=platform.in_scope(*own, *parent)
+            in_scope=bool(mapped)
+            or platform.in_scope(*own, *parent)
             or bool(self.updates and self.updates.in_extra_scope(*own, *parent)),
         )
         if decision is None:
@@ -332,6 +348,36 @@ class FaqAnswerer:
             log.exception("[FAQ] Could not log question %s", message.id)
         return True
 
+    async def _staff_only(self, message, own, parent) -> bool:
+        """Deliver a mapped project's question without consulting FAQ, models or repeat replies."""
+        question = redact_secrets(strip_bot_call(message.content, self.bot.user, message.guild))
+        if not question:
+            return False
+        role = self.settings.discord.role_for_channel(*own, *parent)
+        answer = Answer(
+            "Sent to the project team.",
+            "needs_human",
+            escalation_reason="bot answers are not approved for this project",
+            via="staff_only",
+        )
+        self._ensure_route(answer, question)
+        if not await self._post_unanswered(message, question, role, answer):
+            answer.text = "I couldn't send your question to the project team. Please try again or contact them directly."
+        await message.reply(answer.text, allowed_mentions=allowed_mentions())
+        try:
+            await asyncio.to_thread(
+                self.question_log.record,
+                platform="discord",
+                channel=str(message.channel.id),
+                user=str(message.author.id),
+                role=role,
+                question=question,
+                answer=answer,
+            )
+        except OSError:
+            log.exception("[FAQ] Could not log question %s", message.id)
+        return True
+
     def _ensure_route(self, answer: Answer, question: str) -> None:
         """Who handles it, if a person is needed: always decided by routing.classify (code). The
         guarded engine already sets it; this also covers any engine that doesn't."""
@@ -438,7 +484,16 @@ class FaqAnswerer:
                 )
             return False
         in_dm = message.guild is None
-        contact = self.settings.support.contact(answer.route) if answer.route else None
+        workos = None if in_dm else self.workos
+        mapped = workos.doubt_channel(message.channel) if workos else None
+        contact = (
+            self.settings.support.contact(answer.route) if answer.route and not mapped else None
+        )
+        # Work OS decides who is on duty (and pings them itself); None means use the config contact.
+        duty = await workos.on_duty(message.channel, answer.route) if workos else None
+        route_to = f"{contact.name} ({contact.label})" if contact else ""
+        if duty:
+            route_to = ", ".join(duty) + (f" ({contact.label})" if contact else "")
         embed = build_unanswered_embed(
             asker=f"{message.author.mention} ({message.author})",
             where="Direct message to the bot" if in_dm else message.channel.mention,
@@ -447,7 +502,7 @@ class FaqAnswerer:
             answer=answer,
             jump_url=None if in_dm else message.jump_url,
             footer=card_footer(message.channel.id, message.id, message.author.id),
-            route_to=f"{contact.name} ({contact.label})" if contact else "",
+            route_to=route_to,
         )
         # The card pings nobody. The routed contact (if a mention is configured) is told by direct
         # message instead; they are pinged in the staff channel only if that DM fails.
@@ -459,20 +514,37 @@ class FaqAnswerer:
             )
             if posted is not None:
                 await self.followup.track(posted, target)
+                if workos:
+                    workos.report(
+                        ticket=(message.channel.id, message.id),
+                        on_linked=partial(self.followup.link_card, target, posted.id),
+                        guild_id=message.guild.id,
+                        channel=message.channel,
+                        message_id=message.id,
+                        jump_url=message.jump_url,
+                        author=message.author,
+                        content=question,
+                        ai_attempt="" if answer.via == "staff_only" else answer.text,
+                        lane=answer.route,
+                        source="gigi_card",
+                        raised_at=message.created_at,
+                        card=posted,
+                    )
         except discord.HTTPException:
             log.exception(
                 "[FAQ] Couldn't post to #%s (does the bot have Send Messages + Embed Links there?)",
                 getattr(target, "name", target),
             )
             return False
-        await notify_contact(
-            self.bot,
-            target,
-            contact,
-            embed=embed,
-            card=posted,
-            intro=f"A question needs your help ({contact.label})." if contact else "",
-        )
+        if not duty:
+            await notify_contact(
+                self.bot,
+                target,
+                contact,
+                embed=embed,
+                card=posted,
+                intro=f"A question needs your help ({contact.label})." if contact else "",
+            )
         return True
 
 
@@ -519,5 +591,9 @@ def _setup(bot: discord.Client, config_path=None) -> FaqAnswerer | None:
     if settings.support.enabled and getattr(bot, "tree", None) is not None:
         from .support import SupportDesk  # imported here: support.py uses this module's helpers
 
-        SupportDesk(bot, settings, question_log).register(bot.tree)
+        SupportDesk(bot, settings, question_log, workos=answerer.workos).register(bot.tree)
+    if answerer.workos and getattr(bot, "tree", None) is not None:
+        from .clock import ClockDesk  # only exists while the Work OS integration is on
+
+        ClockDesk(bot, answerer.workos).register(bot.tree)
     return answerer

@@ -9,6 +9,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
+from urllib.parse import quote
 from weakref import WeakValueDictionary
 
 import discord
@@ -35,6 +36,7 @@ COLORS = {
     "reminded": discord.Color.red(),
 }
 DISCORD_LIMIT = 2000
+REPLY_TEXT_LIMIT = 1000  # staff reply text sent to Work OS in the replied event
 # The reminder may tag the team (a role or people), but never @everyone / @here.
 REMINDER_MENTIONS = discord.AllowedMentions(everyone=False, roles=True, users=True)
 
@@ -134,14 +136,28 @@ def build_reminder(
 
 
 class CardView(discord.ui.View):
-    """The button on each card in the unanswered-questions channel."""
+    """The buttons on each card in the unanswered-questions channel. Claim, Can't answer and the
+    "Open in Work OS" link appear only on a card reported to Work OS (`doubt_id` is its id; "" makes
+    the full set, used to register the persistent handlers)."""
 
-    def __init__(self, followup: Followup, answered: bool = False):
+    def __init__(self, followup: Followup, answered: bool = False, doubt_id: str | None = None):
         super().__init__(timeout=None)
         self.followup = followup
+        if doubt_id is None:
+            self.remove_item(self.claim)
+            self.remove_item(self.cant_answer)
+        elif answered:
+            self.claim.disabled = self.cant_answer.disabled = True
         if answered:
             self.mark_answered.disabled = True
             self.mark_answered.label = "Answered"
+        if doubt_id and followup.app_base:
+            self.add_item(
+                discord.ui.Button(
+                    label="Open in Work OS",
+                    url=f"{followup.app_base}/discord-doubts?doubt={quote(doubt_id, safe='')}",
+                )
+            )
 
     @discord.ui.button(
         label="Mark as answered",
@@ -150,6 +166,20 @@ class CardView(discord.ui.View):
     )
     async def mark_answered(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self.followup.on_mark_answered(interaction)
+
+    @discord.ui.button(label="Claim", style=discord.ButtonStyle.primary, custom_id="gab_faq:claim")
+    async def claim(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self.followup.on_card_event(
+            interaction, "claimed", "Noted: Work OS knows you're picking this up."
+        )
+
+    @discord.ui.button(
+        label="Can't answer", style=discord.ButtonStyle.danger, custom_id="gab_faq:cant_answer"
+    )
+    async def cant_answer(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self.followup.on_card_event(
+            interaction, "escalated", "Noted: Work OS is passing this to the next tier."
+        )
 
 
 class ReplyView(discord.ui.View):
@@ -181,17 +211,30 @@ class Followup:
         self._loop: tasks.Loop | None = None
         self._escalation_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
         self._delivered: OrderedDict[int, None] = OrderedDict()
+        self.workos = None  # the Work OS bridge, set by FaqAnswerer when the integration is on
 
-    def card_view(self) -> CardView:
-        return CardView(self)
+    def card_view(self, doubt_id: str | None = None, answered: bool = False) -> CardView:
+        return CardView(self, answered=answered, doubt_id=doubt_id)
+
+    @property
+    def local_reminders(self) -> bool:
+        """False while Work OS owns the reminders (its outbox is live and the config says so)."""
+        w = self.workos
+        return not (w and w.settings.disable_local_reminder_when_live and w.live)
+
+    @property
+    def app_base(self) -> str:
+        return self.workos.app_base if self.workos else ""
 
     def reply_view(self) -> ReplyView:
         return ReplyView(self)
 
     async def start(self) -> None:
         """Called during application setup: makes old buttons work again and starts the checks."""
-        self.bot.add_view(CardView(self))
+        self.bot.add_view(CardView(self, doubt_id=""))
         self.bot.add_view(ReplyView(self))
+        if self.workos:
+            await self.workos.start()
         if self._loop is None:
             self._loop = tasks.loop(minutes=self.settings.check_every_minutes)(self.check_once)
             self._loop.start()
@@ -213,6 +256,8 @@ class Followup:
 
     async def close(self) -> None:
         self.stop()
+        if self.workos:
+            await self.workos.close()
         task = self._loop.get_task() if self._loop else None
         if task and task is not asyncio.current_task():
             await asyncio.gather(task, return_exceptions=True)
@@ -296,17 +341,28 @@ class Followup:
                         self.tickets.status, card.channel_id, card.message_id, "answered"
                     )
                     continue
-                responder = await self._human_reply(card)
-                if responder is not None:
+                reply = await self._human_reply(card)
+                if reply is not None:
+                    responder = reply.author
                     await message.edit(
                         embed=with_status(
                             message, "answered", ("Answered", f"{responder} replied in Discord")
                         ),
-                        view=CardView(self, answered=True),
+                        view=self.card_view(ticket.workos_doubt_id, answered=True),
                     )
                     await asyncio.to_thread(
                         self.tickets.status, card.channel_id, card.message_id, "answered"
                     )
+                    if self.workos:
+                        self.workos.event(
+                            ticket.workos_doubt_id,
+                            "replied",
+                            responder.id,
+                            {
+                                "text": redact_secrets(reply.content or "")[:REPLY_TEXT_LIMIT],
+                                "from_asker": responder.id == card.asker_id,
+                            },
+                        )
                     self.metrics.add("gab_tickets_resolved_total")
                     continue
                 if ticket.status == "reminded" and card.status != "reminded":
@@ -314,6 +370,7 @@ class Followup:
                 if (
                     ticket.status == "open"
                     and now.timestamp() - ticket.posted_at >= self.settings.after_minutes * 60
+                    and self.local_reminders
                 ):
                     due.setdefault(channel.id, (channel, []))[1].append((message, card))
             except discord.NotFound:
@@ -415,7 +472,9 @@ class Followup:
             channel = await self.bot.fetch_channel(channel_id)
         return channel
 
-    async def _human_reply(self, card: Card) -> str | None:
+    async def _human_reply(self, card: Card):
+        """The first human reply message to the card's question, or None."""
+
         def counts(message):
             return not message.author.bot and message.author.id != card.asker_id
 
@@ -431,7 +490,7 @@ class Followup:
                     in_thread
                     or (message.reference and message.reference.message_id == card.message_id)
                 ):
-                    return str(message.author)
+                    return message
                 await asyncio.to_thread(self.tickets.advance, key, message.id)
             return None
 
@@ -455,9 +514,45 @@ class Followup:
         embed = with_status(
             message, "answered", ("Answered", f"Marked as answered by {interaction.user}")
         )
-        await interaction.response.edit_message(embed=embed, view=CardView(self, answered=True))
         card = read_card(message)
+        doubt_id = await asyncio.to_thread(self.tickets.doubt_id, card.channel_id, card.message_id)
+        await interaction.response.edit_message(
+            embed=embed, view=self.card_view(doubt_id, answered=True)
+        )
         await asyncio.to_thread(self.tickets.status, card.channel_id, card.message_id, "answered")
+        if self.workos:
+            self.workos.event(doubt_id, "resolved", interaction.user.id)
+
+    async def on_card_event(self, interaction: discord.Interaction, kind: str, done: str) -> None:
+        """Claim / Can't answer: tell Work OS who pressed it (the presser's Discord id)."""
+        message = interaction.message
+        card = read_card(message) if message is not None else None
+        if card is None:
+            await interaction.response.send_message("This isn't a question card.", ephemeral=True)
+            return
+        doubt_id = await asyncio.to_thread(self.tickets.doubt_id, card.channel_id, card.message_id)
+        if self.workos is None or not doubt_id:
+            await interaction.response.send_message(
+                "This question isn't linked to Work OS, so this button does nothing here.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer(ephemeral=True)
+        sent = await self.workos.send_event(doubt_id, kind, interaction.user.id)
+        await interaction.followup.send(
+            done if sent else "I couldn't reach Work OS. Please try the button again.",
+            ephemeral=True,
+        )
+
+    async def link_card(self, channel, message_id: int, doubt_id: str) -> None:
+        """Give a card that was just reported to Work OS its Claim / Can't answer / link buttons."""
+        try:
+            message = await channel.fetch_message(message_id)
+            card = read_card(message)
+            if card is not None and card.status != "answered":  # answered while we were reporting
+                await message.edit(view=self.card_view(doubt_id))
+        except discord.HTTPException:
+            log.warning("[WorkOS] Card %s reported, but its buttons could not be added", message_id)
 
     async def on_ask_person(self, interaction: discord.Interaction) -> None:
         reply = interaction.message

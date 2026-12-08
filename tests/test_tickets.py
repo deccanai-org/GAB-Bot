@@ -93,3 +93,37 @@ def test_reply_scan_moves_forward_past_the_first_page(tmp_path):
     for _ in range(3):
         f.run(followup.check_once())
     assert f.status_of(unanswered.messages[0]) == "answered"
+
+
+def test_old_database_is_migrated_in_place_and_keeps_its_tickets(tmp_path):
+    import sqlite3
+
+    old = sqlite3.connect(tmp_path / "faq_state.sqlite3")
+    old.executescript("""
+        CREATE TABLE tickets (
+            channel_id TEXT NOT NULL, message_id TEXT NOT NULL, asker_id TEXT NOT NULL,
+            staff_channel_id TEXT NOT NULL, staff_message_id TEXT NOT NULL,
+            posted_at REAL NOT NULL, status TEXT NOT NULL, checked_at REAL NOT NULL DEFAULT 0,
+            PRIMARY KEY(channel_id, message_id));
+        INSERT INTO tickets VALUES ('11','100','42','13','500',1,'open',0);
+    """)
+    old.commit()
+    old.close()
+    store = TicketStore(tmp_path)
+    assert store.pending()[0].workos_doubt_id is None
+    store.record(Ticket(11, 101, 42, 13, 501, 2, "open"))  # inserts work on the migrated table
+    TicketStore(tmp_path)  # opening again is harmless
+
+
+def test_doubt_id_is_stored_looked_up_and_survives_a_redelivery(tmp_path):
+    store = TicketStore(tmp_path)
+    ticket = Ticket(11, 100, 42, 13, 500, 1, "open")
+    store.record(ticket)
+    assert store.doubt_id(11, 100) is None and store.by_doubt_id("d-1") is None
+    store.set_doubt_id(11, 100, "d-1")
+    assert store.doubt_id(11, 100) == "d-1"
+    found = store.by_doubt_id("d-1")
+    assert (found.channel_id, found.message_id, found.staff_message_id) == (11, 100, 500)
+    store.record(replace(ticket, staff_message_id=501))  # a re-record keeps the doubt id
+    assert TicketStore(tmp_path).pending()[0].workos_doubt_id == "d-1"
+    assert store.doubt_id(11, 999) is None

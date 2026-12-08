@@ -168,6 +168,35 @@ Every part of a long reply references the original question. The button changes
 to ?Sent to the team? only after the staff card is delivered. Failed delivery
 keeps it usable and reports the failure instead of confirming success.
 
+## Work OS integration (Discord doubts)
+
+With `gab_faq.workos.enabled: true`, this bot also talks to Work OS over HTTPS (service-account
+key, no database access): each staff card is reported as a doubt, the card names the people
+Work OS says are on duty, the cards get Claim, Can't answer and Open in Work OS buttons, and
+the bot performs what Work OS queues for Discord (thread replies, DMs, card updates, control-panel
+posts) by polling its outbox. Settings are in the `workos:` block of `config.yaml`; the
+environment values are `WORKOS_API_KEY` (secret), `WORKOS_API_BASE` and `WORKOS_APP_BASE`.
+The route contract is the Discord bot integration doc in the Work OS repo. Work OS serves
+several bots, each registered there and seeing only its own channels. Off by default;
+with it off, or when Work OS errors or times out, the bot uses the contacts in `support.contacts`
+and its own reminder exactly as before. Details: `docs/operations.md`.
+
+With Work OS on, `/clockin`, `/resume` and `/clockout` reply privately with a one-use link
+that opens the Work OS clock page, and `/break` pauses the person's clock. They need the
+person's Discord to be linked in Work OS and are absent when the integration is off.
+In a mapped project doubt channel, `/oncall` privately shows the currently available tier for a
+lane; `/rota` opens that project's rota in Work OS, where normal sign-in and project access apply.
+Both work in threads through the mapped parent. They do not post public mentions or edit the rota.
+
+Enabled projects' mapped doubt channels also accept questions outside the configured GAB answer
+channels. Without the project's admin approval for bot answers, messages go straight to a staff
+card and Work OS routing; no FAQ/model lookup or GAB contact fallback runs. Forum/thread starters
+create doubts; subsequent replies stay with that doubt. Bot-authored messages are ignored.
+Approval comes from `faq_enabled` in the channel map (missing means false), refreshed on the
+configured channel-map interval. Approval does not load or isolate documents: before approving,
+an admin must configure this bot with knowledge approved for the project. Unmapped channels keep
+their existing local configuration. No new server configuration is implied.
+
 ## Data and deployment
 
 | File | Purpose |

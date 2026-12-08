@@ -55,8 +55,11 @@ def _clean(text: str | None, limit: int) -> str:
 
 
 class SupportDesk:
-    def __init__(self, bot, settings: Settings, question_log: QuestionLog, clock=time.monotonic):
+    def __init__(
+        self, bot, settings: Settings, question_log: QuestionLog, clock=time.monotonic, workos=None
+    ):
         self.bot = bot
+        self.workos = workos  # the Work OS bridge (None = integration off)
         self.settings = settings
         self.support = settings.support
         self.question_log = question_log
@@ -267,6 +270,8 @@ class SupportDesk:
             )
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
+        # Work OS names who is on duty (and pings them itself); None = use the config contact.
+        duty = await self.workos.on_duty(interaction.channel, route) if self.workos else None
         own, parent = channel_keys(interaction.channel)
         role = self.settings.discord.role_for_channel(*own, *parent)
 
@@ -280,7 +285,8 @@ class SupportDesk:
             name="Where", value=getattr(interaction.channel, "mention", "?"), inline=True
         )
         embed.add_field(name="Role", value=role, inline=True)
-        embed.add_field(name="Route to", value=f"{contact.name} ({contact.label})", inline=False)
+        who = ", ".join(duty) if duty else contact.name
+        embed.add_field(name="Route to", value=f"{who} ({contact.label})", inline=False)
         for name, value in fields.items():
             embed.add_field(name=name, value=value or "(empty)", inline=False)
         if attachments:
@@ -322,14 +328,31 @@ class SupportDesk:
                 ephemeral=True,
             )
             return
-        await notify_contact(
-            self.bot,
-            target,
-            contact,
-            embed=embed,
-            card=posted,
-            intro=f"A new {what} needs your help ({contact.label}). Attachments are on the card.",
-        )
+        if self.workos:
+            # A slash command has no message: its interaction id stands in for the message id.
+            self.workos.report(
+                guild_id=interaction.guild.id,
+                channel=interaction.channel,
+                message_id=interaction.id,
+                jump_url=posted.jump_url,
+                author=interaction.user,
+                content="\n".join(f"{name}: {value}" for name, value in fields.items()),
+                ai_attempt="",
+                lane=route,
+                source="throttle_request" if kind == "throttle" else "task_issue",
+                raised_at=interaction.created_at,
+                card=posted,
+                title=title,
+            )
+        if not duty:
+            await notify_contact(
+                self.bot,
+                target,
+                contact,
+                embed=embed,
+                card=posted,
+                intro=f"A new {what} needs your help ({contact.label}). Attachments are on the card.",
+            )
 
         self._last_request[(kind, interaction.user.id)] = self.clock()
         try:
