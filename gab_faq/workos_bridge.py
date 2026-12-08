@@ -12,6 +12,7 @@ once with a short limit and skipped for a while after a failure.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import re
 import time
@@ -27,6 +28,7 @@ from .classification import build as build_classification
 from .config import Settings
 from .discord_common import find_text_channel
 from .handoff_queue import HandoffQueue
+from .knowledge_store import StoreError, validate_document
 from .operations import Metrics
 from .redact import redact_secrets, scrub_mentions
 from .replies import split_message
@@ -60,6 +62,8 @@ KNOWN_CHANNELS_EVERY = 30 * 60  # seconds between reports of the channels this b
 KNOWN_CHANNELS_DEBOUNCE = (
     10.0  # a burst of channel changes is reported once, this long after the last
 )
+FAQ_DOCUMENTS_MAX = 500
+FAQ_DOCUMENTS_EVERY = 30 * 60  # seconds between reports of the knowledge documents
 SENT_FROM = "-# Sent from WorkOS"  # Discord subtext: a small line
 MASS_RE = re.compile(r"@(?:everyone|here)\b", re.IGNORECASE)
 ROLE_RE = re.compile(r"<@&\d+>")
@@ -257,9 +261,12 @@ class WorkOSBridge:
         self._unregistered_logged = False
         self._channels_due = 0.0  # when the known channels are next reported (0: at the first tick)
         self._channels_dirty_at: float | None = None  # last guild channel change not yet reported
+        self._docs_due = 0.0  # next report of the knowledge documents (0: first tick)
+        self._docs_seen = None  # store signature at the last successful report
         self.categories = Categories()  # GET /discord/categories, refreshed with the channel map
         self._queue: HandoffQueue | None = None  # handoffs that must not be lost (see queue)
         self.handoff = None  # handoff.Handoff, set by FaqAnswerer: performs faq_request
+        self.docs = None  # knowledge_updates.DocumentOps, set by FaqAnswerer; None: no store
 
     def _failed(self, what: str, error: WorkOSError) -> None:
         """Count and log a failed call. 403 not_registered (this bot has no Work OS bot record) repeats
@@ -618,6 +625,10 @@ class WorkOSBridge:
             "control_panel_post": self._control_panel_post,
             "staff_reply": self._staff_reply,
             "faq_request": self._faq_request,
+            "faq_doc_upload": self._faq_doc_upload,
+            "faq_doc_publish": self._faq_doc_publish,
+            "faq_doc_archive": self._faq_doc_archive,
+            "faq_doc_delete": self._faq_doc_delete,
         }.get(item.get("action"))
         if handler is None:
             raise OutboxFailure(f"unsupported action {str(item.get('action'))[:40]!r}")
@@ -783,6 +794,89 @@ class WorkOSBridge:
             self._channels_due = now + self.settings.poll_seconds  # try again at a later tick
             self._failed("Known channels not reported", e)
 
+    # --- knowledge documents (PUT /discord/faq-documents, faq_doc_* actions) ---
+
+    async def _doc_action(self, p: dict, change) -> None:
+        """Run `change(ops, name, actor)` on the knowledge store. A refusal by the store is final:
+        its message goes back to Work OS and the item is not retried."""
+        if self.docs is None:
+            raise Undeliverable("Gigi's knowledge store is not configured")
+        name, actor = str(p["name"]), f"workos:{str(p['actor_name'])[:100]}"
+        try:
+            await asyncio.to_thread(change, self.docs, name, actor)
+        except StoreError as e:
+            raise Undeliverable(str(e)[:2000]) from None
+
+    async def _faq_doc_upload(self, p: dict) -> None:
+        text, publish = str(p["text"]), bool(p.get("publish"))
+
+        def upload(ops, name, actor):
+            check = ops.store.validate(name, text)  # the admin page's rules, drafts included
+            if not check.ok:
+                raise StoreError(" ".join(check.problems))
+            if ops.store.get_document(name):
+                ops.store.save_text(name, text, actor, note="replaced from Work OS")
+            else:
+                ops.store.create_draft(name, text, actor)
+            if publish:
+                ops.publish(name, actor, None)
+
+        await self._doc_action(p, upload)
+
+    async def _faq_doc_publish(self, p: dict) -> None:
+        await self._doc_action(p, lambda ops, name, actor: ops.publish(name, actor, None))
+
+    async def _faq_doc_archive(self, p: dict) -> None:
+        await self._doc_action(p, lambda ops, name, actor: ops.archive(name, actor))
+
+    async def _faq_doc_delete(self, p: dict) -> None:
+        await self._doc_action(p, lambda ops, name, actor: ops.delete(name, actor))
+
+    def _docs_signature(self) -> tuple:
+        """Changes on any edit: the revision only moves for live documents, the newest audit row
+        for every change (drafts, deletes)."""
+        store = self.docs.store
+        return store.revision(), tuple(next(iter(store.audit_log(1)), {}).values())
+
+    def faq_documents(self, revision: int) -> dict:
+        rows = []
+        for doc in self.docs.store.list_documents()[:FAQ_DOCUMENTS_MAX]:
+            entries = len(validate_document(doc.name, doc.text).entry_ids)
+            rows.append(
+                {
+                    "name": doc.name,
+                    "title": doc.title[:200],
+                    "status": doc.status,
+                    "entries": entries,
+                    "updated_at": doc.updated_at,
+                    "updated_by": doc.updated_by,
+                    "source_filename": doc.source_filename,
+                    "sha256": hashlib.sha256(doc.text.encode("utf-8")).hexdigest(),
+                }
+            )
+        return {"revision": revision, "documents": rows}
+
+    async def report_docs_if_due(self) -> None:
+        if self.docs is None:
+            return
+        now = self.clock()
+        try:
+            signature = await asyncio.to_thread(self._docs_signature)
+            if signature == self._docs_seen and now < self._docs_due:
+                return
+            body = await asyncio.to_thread(self.faq_documents, signature[0])
+        except Exception:
+            log.exception("[WorkOS] Knowledge documents could not be read; not reported")
+            return
+        try:
+            await self.client.faq_documents(body)
+        except WorkOSError as e:
+            self._failed("Knowledge documents not reported", e)  # same signature: tried next tick
+            self._docs_seen = None
+            return
+        self._docs_seen = signature
+        self._docs_due = now + FAQ_DOCUMENTS_EVERY
+
     # --- lifecycle ---
 
     async def tick(self) -> None:
@@ -794,6 +888,7 @@ class WorkOSBridge:
             await self.drain_queue()
             if self.settings.outbox:
                 await self.poll_outbox()
+            await self.report_docs_if_due()
         except Exception:
             log.exception("[WorkOS] Poll failed; will try again")
 
