@@ -167,6 +167,8 @@ def split_entries(doc: FaqDocument) -> list[Entry]:
     """The numbered items of one FAQ file. Text that is not inside a numbered item (e.g. a version
     note before the first item) is skipped, so every fact the bot should answer must sit inside an
     item: tests/test_search.py checks this for knowledge/current/."""
+    if doc.kind == "reference":
+        return []  # reference documents are chunked (chunks.py), not split into entries
     entries: list[Entry] = []
     section = ""
     section_audience = None

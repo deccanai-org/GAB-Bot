@@ -31,6 +31,7 @@ from .tutorials import TutorialVideo, load_tutorials
 log = logging.getLogger(__name__)
 
 VALID_AUDIENCES = {"annotator", "qc", "qm", "all"}
+DOCUMENT_KINDS = {"faq", "reference"}
 # Documents only Queue Managers may see. They are left out of the prompt entirely for everyone else,
 # so the bot cannot leak them no matter how a question is phrased.
 INTERNAL_AUDIENCES = {"qm"}
@@ -53,6 +54,9 @@ class FaqDocument:
     status: str = "current"
     external_processing_approved: bool = False
     entry_metadata: dict = field(default_factory=dict)
+    # "faq": numbered entries. "reference": an uploaded file's text, indexed as chunks (chunks.py).
+    kind: str = "faq"
+    source_type: str = ""
 
 
 def parse_document(path: Path) -> FaqDocument:
@@ -73,6 +77,9 @@ def parse_text(text: str, path: Path) -> FaqDocument:
                 f"quotes or a colon, wrap the whole value in single quotes. Details: {e}"
             ) from e
     audience = str(meta.get("audience", "all")).lower()
+    kind = str(meta.get("kind", "faq")).lower()
+    if kind not in DOCUMENT_KINDS:
+        raise ValueError(f"{path.name}: kind must be one of {sorted(DOCUMENT_KINDS)}, got {kind!r}")
     if audience not in VALID_AUDIENCES:
         raise ValueError(
             f"{path.name}: audience must be one of {sorted(VALID_AUDIENCES)}, got {audience!r}"
@@ -90,6 +97,8 @@ def parse_text(text: str, path: Path) -> FaqDocument:
         version=str(meta.get("version", meta.get("phase", ""))),
         status=str(meta.get("status", "current")),
         external_processing_approved=meta.get("external_processing_approved") is True,
+        kind=kind,
+        source_type=str(meta.get("source_type", "")),
     )
 
 
