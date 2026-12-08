@@ -159,6 +159,8 @@ class FaqAnswerer:
             self.workos.handoff = self.handoff
         # The PM's private upload channel (None unless switched on in config.yaml).
         self.updates = build_knowledge_updates(bot, settings)
+        if self.workos and self.updates:
+            self.workos.docs = self.updates.ops  # Work OS shows and edits Gigi's documents
         self.repeats = RepeatTracker(settings.repeat_limit)
         self.topics = TopicTracker(
             bot,
