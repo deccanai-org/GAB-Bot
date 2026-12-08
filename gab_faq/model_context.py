@@ -6,7 +6,7 @@ import json
 import math
 
 from .conversation import normalize_history
-from .redact import clean_untrusted, scrub_mentions
+from .redact import REDACTED_SECRET, clean_untrusted, scrub_mentions
 from .retrieval import LocalRetriever
 from .sources import prompt_text
 
@@ -93,9 +93,9 @@ def pack_entries(
         raise PromptTooLong(
             f"Please keep your question under {limits.max_question_chars} characters."
         )
-    evidence = LocalRetriever(knowledge).retrieve(
-        retrieval_query or question, role, history, limits.retrieval_candidates
-    )
+    # A hidden credential's placeholder is not something to search the FAQ for.
+    query = (retrieval_query or question).replace(REDACTED_SECRET, " ")
+    evidence = LocalRetriever(knowledge).retrieve(query, role, history, limits.retrieval_candidates)
     if evidence.problem:
         raise EvidenceConflict(evidence.problem)
     if not evidence.candidates and not allow_empty:

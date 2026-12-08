@@ -266,7 +266,8 @@ def test_built_in_documents_can_be_imported_with_one_click(tmp_path):
     async def scenario(session, store):
         assert "Import built-in documents" in await (await session.get("/")).text()
         assert (await session.post("/seed", data={})).status == 303
-        assert len(store.list_documents("current")) >= 8
+        built_in = list((ROOT / "knowledge" / "current").glob("*.md"))
+        assert len(store.list_documents("current")) == len(built_in) > 0
         assert "Import built-in documents" not in await (await session.get("/")).text()
 
     run_app(tmp_path, scenario, baked=ROOT / "knowledge" / "current")

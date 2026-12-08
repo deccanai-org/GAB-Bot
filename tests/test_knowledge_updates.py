@@ -8,9 +8,10 @@ from unittest.mock import AsyncMock
 
 import discord
 import pytest
+import yaml
 
 from gab_faq import knowledge_updates as ku
-from gab_faq.config import KnowledgeUpdatesSettings, _knowledge_updates, load_settings
+from gab_faq.config import KnowledgeUpdatesSettings, _knowledge_updates
 from gab_faq.discord_answers import FaqAnswerer
 from gab_faq.knowledge_store import SqliteKnowledgeStore, StoreError
 from gab_faq.knowledge_updates import (
@@ -142,7 +143,9 @@ def test_titles_lose_mentions_and_control_characters():
 
 
 def test_settings_parse_and_default_to_off():
-    assert load_settings().knowledge_updates.enabled is False
+    # Empty / missing section stays off; repo config.yaml on this branch may enable updates.
+    assert _knowledge_updates(None).enabled is False
+    assert _knowledge_updates({}).enabled is False
     parsed = _knowledge_updates(
         {"enabled": True, "channel": "#staff-gigi", "allowed_roles": ["PM", 99]}
     )
@@ -544,6 +547,7 @@ def test_an_unexpected_failure_in_a_button_is_reported_privately(tmp_path, monke
 def test_a_message_in_the_updates_channel_never_reaches_the_faq_answering():
     answerer = object.__new__(FaqAnswerer)
     answerer._handle = AsyncMock(return_value="answered")
+    answerer.topics = SimpleNamespace(observe=AsyncMock(return_value=False))
     answerer.updates = SimpleNamespace(handle=AsyncMock(return_value=True))
 
     async def go():
@@ -578,7 +582,9 @@ def test_publishing_into_an_empty_database_is_refused_until_the_built_in_faq_is_
     _, imported = send(updates, Channel(), "import builtin")
     assert "Imported" in imported.replies[0]["text"]
     live = store.list_documents("current")
-    assert len(live) >= 8 and any(d.external_processing_approved for d in live)  # approvals kept
+    built_in = list((ROOT / "knowledge" / "current").glob("*.md"))
+    assert len(live) == len(built_in) > 0
+    assert any(d.external_processing_approved for d in live)  # approvals kept
 
     click(updates, "publish")
     assert store.get_document("notes.md").status == "current"  # now it is added to the others
@@ -1130,7 +1136,8 @@ def test_adding_one_video_never_replaces_the_catalog_built_into_the_image(tmp_pa
     built_in = ROOT / "knowledge" / "current"
     ops, store = ops_with_live_entries(tmp_path, built_in)
     before = len(ops.files().videos)
-    assert before >= 10
+    catalog = yaml.safe_load((built_in / "playground-videos.yaml").read_text(encoding="utf-8"))
+    assert before == len(catalog["videos"]) > 0
     ops.add_video("One more", DRIVE, "N1", "pm")
     after = ops.files().videos
     assert len(after) == before + 1 and "One more" in [v["title"] for v in after]

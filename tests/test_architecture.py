@@ -93,7 +93,7 @@ def test_private_channel_exports_are_ephemeral_and_redacted(tmp_path, action):
             if file := call.kwargs.get("file"):
                 text = file.fp.getvalue().decode("utf-8")
                 assert "SYNTHETIC_ONLY" not in text and "HIDDEN_ONLY" not in text
-                assert "[redacted]" in text
+                assert "[REDACTED_SECRET]" in text
                 file.close()
             if embed := call.kwargs.get("embed"):
                 assert "SYNTHETIC_ONLY" not in embed.description
@@ -176,7 +176,7 @@ def test_csv_secrets_and_formulas_are_safe():
         )
     )
     assert rows[0]["message"].startswith("'=")
-    assert rows[1]["message"] == "[redacted]"
+    assert rows[1]["message"] == "[REDACTED_SECRET]"
 
 
 def test_question_logs_scrub_nested_fields_at_the_storage_boundary(tmp_path):
