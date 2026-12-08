@@ -217,17 +217,20 @@ class FaqAnswerer:
             if not is_thread and message.reference is not None:
                 return False
             return await self._staff_only(message, own, parent)
-        decision = route(
-            is_dm=message.guild is None,
-            mentioned=calls_bot(message, self.bot.user),
-            in_answer_channel=(not is_thread and (bool(mapped) or platform.is_answer_channel(*own)))
-            or (bool(mapped) and message.id == channel.id),
-            in_answer_thread=is_thread and (bool(mapped) or platform.is_answer_channel(*parent)),
-            answer_in_dms=platform.answer_in_dms,
-            in_scope=bool(mapped)
-            or platform.in_scope(*own, *parent)
-            or bool(self.updates and self.updates.in_extra_scope(*own, *parent)),
-        )
+        if mapped:
+            decision = await self._mapped_decision(message, mapped, is_thread)
+            if decision == "staff":
+                return await self._staff_only(message, own, parent)
+        else:
+            decision = route(
+                is_dm=message.guild is None,
+                mentioned=calls_bot(message, self.bot.user),
+                in_answer_channel=not is_thread and platform.is_answer_channel(*own),
+                in_answer_thread=is_thread and platform.is_answer_channel(*parent),
+                answer_in_dms=platform.answer_in_dms,
+                in_scope=platform.in_scope(*own, *parent)
+                or bool(self.updates and self.updates.in_extra_scope(*own, *parent)),
+            )
         if decision is None:
             return False
         if decision == "thread_followup":
@@ -247,6 +250,36 @@ class FaqAnswerer:
             await message.reply(str(error), allowed_mentions=allowed_mentions())
             return False
         return await self._deliver(message, question, role, answer)
+
+    async def _mapped_decision(self, message, mapped: dict, is_thread: bool) -> str | None:
+        """How an approved Work OS doubt channel treats a message, by the project's answer mode.
+
+        "mentions": only messages that call Gigi are answered; a new question without a call goes to
+        the team. "asker": the asker's new question and their later messages in its thread are answered.
+        Other people's messages in a doubt thread are answered only when they call Gigi. Work OS relays
+        are Gigi's own posts, so "who spoke last" says nothing about whether a person took over here.
+        """
+        mentioned = calls_bot(message, self.bot.user)
+        asker_mode = mapped.get("answer_mode") == "asker"
+        channel = message.channel
+        if is_thread and message.id != channel.id:
+            if mentioned or (asker_mode and await self._is_asker(message, channel)):
+                return "answer"
+            return None
+        if mentioned or asker_mode:
+            return "answer"
+        return None if message.reference is not None else "staff"
+
+    @staticmethod
+    async def _is_asker(message, thread) -> bool:
+        """True when the author wrote the doubt's question: the thread's starter message (a thread
+        Gigi opened on a question has the question's id)."""
+        try:
+            starter = getattr(thread, "starter_message", None)
+            starter = starter or await thread.parent.fetch_message(thread.id)
+        except (discord.HTTPException, AttributeError):
+            return False
+        return starter is not None and starter.author.id == message.author.id
 
     async def _answer(self, message, question: str, role: str, repeats: bool = True) -> Answer:
         """The answer to `question` (repeat limit, then the engine). Raises Busy when the asker hit
@@ -337,6 +370,9 @@ class FaqAnswerer:
             else "",
         )
         chunks = split_message(text, DISCORD_LIMIT)
+        # In a Work OS doubt channel the answer goes in the question's thread, like staff replies.
+        mapped = self.workos.doubt_channel(channel) if self.workos else None
+        thread = await doubt_thread(message) if mapped else None
         for i, chunk in enumerate(chunks):
             # An answer (FAQ or general guidance) gets a "Didn't help? Ask a person" button under
             # its last part.
@@ -349,7 +385,10 @@ class FaqAnswerer:
                 )
                 else {}
             )
-            await message.reply(chunk, allowed_mentions=pings, **extra)
+            if thread is not None:
+                await thread.send(chunk, allowed_mentions=pings, **extra)
+            else:
+                await message.reply(chunk, allowed_mentions=pings, **extra)
         log.info(
             "[FAQ] #%s %s (%s) → %s %s route=%s",
             getattr(channel, "name", "DM"),

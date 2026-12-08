@@ -62,9 +62,19 @@ def test_small_talk_in_an_unapproved_project_is_not_a_doubt(tmp_path):
 
 def test_approved_project_uses_configured_engine_outside_gab_scope(tmp_path):
     answerer, guild, ch, client, bridge, brain, _ = setup(tmp_path, True)
+    bridge._channels[str(ch.general.id)]["answer_mode"] = "asker"
     assert handle(answerer, bridge, question(ch.general, guild, "which model?"))
     assert brain.calls == [("which model?", "unknown")]
     assert ch.unanswered.sent == [] and client.doubts == []
+
+
+def test_approved_project_answers_in_the_question_thread(tmp_path):
+    answerer, guild, ch, client, bridge, brain, _ = setup(tmp_path, True)
+    bridge._channels[str(ch.general.id)]["answer_mode"] = "asker"
+    message = question(ch.general, guild, "which model?")
+    assert handle(answerer, bridge, message)
+    assert message.replies == []
+    assert message.thread.name == "which model?" and len(message.thread.sent) == 1
 
 
 def test_failed_delivery_does_not_claim_handoff_succeeded(tmp_path):
@@ -78,6 +88,13 @@ class Thread(discord.Thread):
     @property
     def parent(self):
         return self._parent
+
+    def typing(self):
+        return self._parent.typing()
+
+    async def history(self, **kwargs):
+        return
+        yield
 
 
 def test_thread_starter_routes_once_but_replies_do_not_create_new_doubts(tmp_path):
@@ -108,3 +125,51 @@ def test_text_reply_is_left_with_existing_doubt(tmp_path):
     message.reference = object()
     assert not handle(answerer, bridge, message)
     assert client.doubts == []
+
+
+def test_mentions_mode_sends_an_unmentioned_question_to_the_team(tmp_path):
+    answerer, guild, ch, client, bridge, brain, _ = setup(tmp_path, True)
+    message = question(ch.general, guild, "which model?")
+    assert handle(answerer, bridge, message)
+    assert brain.calls == [] and len(client.doubts) == 1
+    assert [text for text, _ in message.thread.sent] == ["Sent to the project team."]
+
+
+def test_mentions_mode_answers_a_mention(tmp_path):
+    answerer, guild, ch, client, bridge, brain, _ = setup(tmp_path, True)
+    message = question(ch.general, guild, "which model?")
+    message.mentions = [answerer.bot.user]
+    assert handle(answerer, bridge, message)
+    assert brain.calls == [("which model?", "unknown")]
+
+
+def _doubt_thread(ch, guild, asker):
+    thread = object.__new__(Thread)
+    thread.id, thread.parent_id, thread.name = 55, ch.general.id, "Question"
+    thread._parent = ch.general
+    starter = question(ch.general, guild, "first question")
+    starter.id, starter.author = thread.id, asker
+    ch.general.messages[starter.id] = starter
+    return thread
+
+
+class _Person:
+    def __init__(self, id):
+        self.id, self.bot, self.name, self.display_name, self.roles = id, False, f"p{id}", f"p{id}", []
+
+
+@pytest.mark.parametrize("mode,author_is_asker,answered", [
+    ("mentions", True, False),
+    ("asker", True, True),
+    ("asker", False, False),
+])
+def test_thread_follow_ups_follow_the_answer_mode(tmp_path, mode, author_is_asker, answered):
+    answerer, guild, ch, client, bridge, brain, _ = setup(tmp_path, True)
+    bridge._channels[str(ch.general.id)]["answer_mode"] = mode
+    asker = _Person(7)
+    thread = _doubt_thread(ch, guild, asker)
+    follow_up = question(thread, guild, "which model?")
+    follow_up.id = 56
+    follow_up.author = asker if author_is_asker else _Person(8)
+    assert handle(answerer, bridge, follow_up) is answered
+    assert (brain.calls == [("which model?", "unknown")]) is answered
