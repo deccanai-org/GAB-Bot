@@ -237,7 +237,7 @@ class WorkOSBridge:
         self._unregistered_logged = False
         self._channels_due = 0.0  # when the known channels are next reported (0: at the first tick)
         self._channels_dirty_at: float | None = None  # last guild channel change not yet reported
-        self._docs_due = 0.0  # when the knowledge documents are next reported (0: at the first tick)
+        self._docs_due = 0.0  # next report of the knowledge documents (0: first tick)
         self._docs_seen = None  # store signature at the last successful report
         self.categories = Categories()  # GET /discord/categories, refreshed with the channel map
         self._queue: HandoffQueue | None = None  # handoffs that must not be lost (see queue)
